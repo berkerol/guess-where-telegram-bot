@@ -107,7 +107,7 @@ The bot tells the owner about every payment and renewal (amount, product, payer 
 aws ssm put-parameter --region eu-central-1 --name /guess-where-telegram-bot/OWNER_CHAT_ID --type String --overwrite --value "111111111"
 ```
 
-Payments are stored per chat in the DynamoDB item `{chat_id}_access`: `credits` (pack photos left), `subscribed_until` (Unix time) and `payments`, which keeps each payment's `charge_id`. To refund a payment, then adjust or delete that item (and for a month, also stop its renewal):
+Payments are stored per chat in the DynamoDB item `{chat_id}_access`: `credits` (pack photos left), `subscribed_until` (Unix time) and `payments`, which keeps each payment's `charge_id`. To refund a payment, send `/refund {CHAT_ID} {CHARGE_ID}` to the bot from the owner chat; every payment notice ends with that line, ready to copy. It refunds the Stars, takes back the pack's unused photos or ends the month and stops its renewal, marks the payment as refunded and tells the payer. Without `OWNER_CHAT_ID`, refund by hand, then adjust or delete that item:
 
 ```sh
 TOKEN=$(aws ssm get-parameter --region eu-central-1 --name /guess-where-telegram-bot/TELEGRAM_BOT_TOKEN --with-decryption --query Parameter.Value --output text)
