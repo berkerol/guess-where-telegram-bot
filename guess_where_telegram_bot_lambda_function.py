@@ -30,6 +30,11 @@ TICK = '✅ '
 CB_TOGGLE = 'filter_toggle:'
 CB_ALL = 'filter_all'
 CB_DONE = 'filter_done'
+CB_COUNTRIES = 'filter_countries'
+CB_COUNTRY = 'filter_country:'
+CB_ALL_COUNTRIES = 'filter_all_countries'
+CB_COUNTRIES_DONE = 'filter_countries_done'
+COUNTRY_PAGE = 'Pick countries for years: '
 BUTTONS_PER_ROW = 3
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
@@ -46,6 +51,16 @@ HINT_KEYBOARD = {'inline_keyboard': [[{'text': 'City', 'callback_data': 'hint_ci
                                      [{'text': 'Choose Country', 'callback_data': CB_CHOOSE}]]}
 
 
+def split_filter(set_filter: str):
+    # '2023 2024 | Italy, Costa Rica' -> (['2023', '2024'], {'italy', 'costa rica'}); no prefix means all
+    prefixes, _, countries = set_filter.partition('|')
+    return prefixes.split() or ['all'], {country.strip().lower() for country in countries.split(',') if country.strip()}
+
+
+def folder_country(path):
+    return helper.extract_city_and_country(path, S3_BUCKET_PREFIX)[1]
+
+
 def get_files(chat_id, set_filter: str, before_build=None):
     # returns (files, cached_at); cached_at is None when the list was just built
     files = []
@@ -58,11 +73,15 @@ def get_files(chat_id, set_filter: str, before_build=None):
         if before_build:
             before_build()
         paginator = s3_client.get_paginator('list_objects_v2')
-        for prefix in set_filter.split(' '):
+        prefixes, countries = split_filter(set_filter)
+        for prefix in prefixes:
             if prefix == 'all':
                 prefix = ''
             for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=S3_BUCKET_PREFIX + prefix):
-                files.extend([obj['Key'] for obj in page.get('Contents', []) if obj['Key'].lower().endswith(PHOTO_EXTENSIONS)])
+                for obj in page.get('Contents', []):
+                    key = obj['Key']
+                    if key.lower().endswith(PHOTO_EXTENSIONS) and (not countries or folder_country(key).lower() in countries):
+                        files.append(key)
         save_cache(chat_id, set_filter, files)
     return files, cached_at
 
@@ -134,18 +153,47 @@ def list_top_level_dirs():
     return dirs
 
 
-def filter_keyboard(dirs, ticked):
-    buttons = [{'text': TICK + d if d in ticked else d, 'callback_data': CB_TOGGLE + d} for d in dirs]
+def list_countries(years):
+    # one listing per year: the folders below a year are countries (2018) or trips named 'date - order - country - city'
+    names = {}
+    paginator = s3_client.get_paginator('list_objects_v2')
+    for year in years:
+        for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=f'{S3_BUCKET_PREFIX}{year}/', Delimiter='/'):
+            for common_prefix in page.get('CommonPrefixes', []):
+                country = folder_country(common_prefix['Prefix'] + 'photo.jpg')
+                # filters separate countries with ',' and '|', and Telegram rejects callback_data over 64 bytes
+                if not set(',|') & set(country) and len((CB_COUNTRY + country).encode()) <= 64:
+                    names.setdefault(country.lower(), country)
+    return sorted(names.values(), key=str.lower)
+
+
+def toggle_keyboard(names, ticked, prefix, last_row):
+    buttons = [{'text': TICK + n if n in ticked else n, 'callback_data': prefix + n} for n in names]
     rows = [buttons[i:i + BUTTONS_PER_ROW] for i in range(0, len(buttons), BUTTONS_PER_ROW)]
-    return {'inline_keyboard': rows + [[{'text': 'All', 'callback_data': CB_ALL}, {'text': 'Done', 'callback_data': CB_DONE}]]}
+    return {'inline_keyboard': rows + [last_row]}
+
+
+def filter_keyboard(dirs, ticked):
+    return toggle_keyboard(dirs, ticked, CB_TOGGLE, [{'text': 'All', 'callback_data': CB_ALL},
+                                                     {'text': 'Countries ▸', 'callback_data': CB_COUNTRIES},
+                                                     {'text': 'Done', 'callback_data': CB_DONE}])
+
+
+def country_keyboard(countries, ticked):
+    return toggle_keyboard(countries, ticked, CB_COUNTRY, [{'text': 'All countries', 'callback_data': CB_ALL_COUNTRIES},
+                                                           {'text': 'Done', 'callback_data': CB_COUNTRIES_DONE}])
+
+
+def stored_filter(chat_id):
+    return table.get_item(Key={'chat_id': f'{chat_id}_filter'}).get('Item', {}).get('filter') or 'all'
 
 
 def send_filter_menu(chat_id):
-    current = table.get_item(Key={'chat_id': f'{chat_id}_filter'}).get('Item', {}).get('filter') or 'all'
+    current = stored_filter(chat_id)
     call_telegram('sendMessage', {
         'chat_id': chat_id,
         'text': f'Current filter: {current}',
-        'reply_markup': filter_keyboard(list_top_level_dirs(), set(current.split(' ')))
+        'reply_markup': filter_keyboard(list_top_level_dirs(), set(split_filter(current)[0]))
     })
 
 
@@ -194,14 +242,24 @@ def answer_callback(callback_query, text=None):
     try_call_telegram('answerCallbackQuery', payload)
 
 
+def read_toggles(message, prefix):
+    # a menu keeps its state in its own buttons: names in callback_data, ticks in the text
+    buttons = [b for row in message['reply_markup']['inline_keyboard'] for b in row if b.get('callback_data', '').startswith(prefix)]
+    names = [b['callback_data'].removeprefix(prefix) for b in buttons]
+    return names, {n for n, b in zip(names, buttons) if b['text'].startswith(TICK)}
+
+
+def apply_menu_filter(target, new_filter):
+    summary = save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
+    try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter} ({summary})'})
+
+
 def handle_filter_callback(callback_query):
     message = callback_query.get('message')
     if not message or 'reply_markup' not in message:
         answer_callback(callback_query, 'Menu expired, send /filter again')
         return
-    buttons = [b for row in message['reply_markup']['inline_keyboard'] for b in row if b.get('callback_data', '').startswith(CB_TOGGLE)]
-    dirs = [b['callback_data'].removeprefix(CB_TOGGLE) for b in buttons]
-    ticked = {d for d, b in zip(dirs, buttons) if b['text'].startswith(TICK)}
+    dirs, ticked = read_toggles(message, CB_TOGGLE)
     data = callback_query.get('data', '')
     if data == CB_DONE and not ticked:
         answer_callback(callback_query, 'Tick at least one year, or press All')
@@ -211,10 +269,37 @@ def handle_filter_callback(callback_query):
     if data.startswith(CB_TOGGLE):
         ticked ^= {data.removeprefix(CB_TOGGLE)}
         try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(dirs, ticked)})
+    elif data == CB_COUNTRIES:
+        years = [d for d in dirs if d in ticked]
+        countries = list_countries(years or dirs)
+        current = split_filter(stored_filter(target['chat_id']))[1]
+        # the years ride along in the text, so the country screen needs no stored state
+        try_call_telegram('editMessageText', {**target, 'text': COUNTRY_PAGE + (' '.join(years) or 'all'),
+                                              'reply_markup': country_keyboard(countries, {c for c in countries if c.lower() in current})})
     elif data in (CB_DONE, CB_ALL):
-        new_filter = 'all' if data == CB_ALL else ' '.join(d for d in dirs if d in ticked)
-        summary = save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
-        try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter} ({summary})'})
+        apply_menu_filter(target, 'all' if data == CB_ALL else ' '.join(d for d in dirs if d in ticked))
+
+
+def handle_country_callback(callback_query):
+    message = callback_query.get('message')
+    if not message or 'reply_markup' not in message or not message.get('text', '').startswith(COUNTRY_PAGE):
+        answer_callback(callback_query, 'Menu expired, send /filter again')
+        return
+    countries, ticked = read_toggles(message, CB_COUNTRY)
+    years = message['text'].removeprefix(COUNTRY_PAGE)
+    data = callback_query.get('data', '')
+    if data == CB_COUNTRIES_DONE and not ticked:
+        answer_callback(callback_query, 'Tick at least one country, or press All countries')
+        return
+    answer_callback(callback_query)
+    target = {'chat_id': message['chat']['id'], 'message_id': message['message_id']}
+    if data.startswith(CB_COUNTRY):
+        ticked ^= {data.removeprefix(CB_COUNTRY)}
+        try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': country_keyboard(countries, ticked)})
+    elif data == CB_ALL_COUNTRIES:
+        apply_menu_filter(target, years)
+    elif data == CB_COUNTRIES_DONE:
+        apply_menu_filter(target, f"{years} | {', '.join(c for c in countries if c in ticked)}")
 
 
 def current_filter(chat_id):
@@ -323,6 +408,8 @@ def handle_callback(callback_query):
         handle_choose_callback(callback_query)
     elif data.startswith(CB_CHOICE):
         handle_choice_callback(callback_query)
+    elif data.startswith(CB_COUNTRY) or data in (CB_ALL_COUNTRIES, CB_COUNTRIES_DONE):
+        handle_country_callback(callback_query)
     else:
         handle_filter_callback(callback_query)
 
