@@ -40,7 +40,7 @@ It is using the following AWS services.
 * **Lambda** to run the Python script
 * **DynamoDB** to store the last location and current filter
 * **S3** to store the current set of paths of photos in a JSON file
-* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN` and `WEBHOOK_SECRET_TOKEN`
+* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN` and `ALLOWED_CHAT_IDS`
 * **CloudWatch** to store the logs
 
 ### Prerequisites
@@ -74,6 +74,15 @@ curl -s "https://api.telegram.org/bot$TOKEN/setWebhook" --form-string "url={LAMB
 ```
 
 While the parameter still holds Terraform's `placeholder` value, every request is rejected.
+
+Only the chats listed in `ALLOWED_CHAT_IDS` can play; any other chat only gets a reply with its id, to send to the owner. To allow chats, list all of their ids (the list is replaced). The function reads it once when it starts, so the second command makes it start fresh and apply the change right away:
+
+```sh
+aws ssm put-parameter --region eu-central-1 --name /guess-where-telegram-bot/ALLOWED_CHAT_IDS --type StringList --overwrite --value "111111111,222222222"
+aws lambda update-function-configuration --region eu-central-1 --function-name guess-where-telegram-bot --description "allowlist updated $(date -u +%FT%TZ)"
+```
+
+While the parameter is missing or still holds Terraform's `placeholder` value, nobody can play.
 
 ## Photo Structure
 
