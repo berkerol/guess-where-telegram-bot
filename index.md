@@ -40,7 +40,7 @@ It is using the following AWS services.
 * **Lambda** to run the Python script
 * **DynamoDB** to store the last location and current filter
 * **S3** to store the current set of paths of photos in a JSON file
-* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`
+* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN` and `WEBHOOK_SECRET_TOKEN`
 * **CloudWatch** to store the logs
 
 ### Prerequisites
@@ -60,15 +60,20 @@ AWS services need to be set as following.
   * Partition key: `chat_id` (string)
 * **S3** bucket
   * Name: same as `S3_BUCKET` variable
-* **Systems Manager Parameter Store** parameter
-  * Name: `/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN`
+* **Systems Manager Parameter Store** parameters
+  * Names: `/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN`, `/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN`
   * Type: `SecureString`
 
-Telegram webhook needs to be set as following.
+Telegram webhook needs to be set with a secret token, so the function only accepts requests that come from Telegram (all others get `403`). Set a random secret, then register the webhook with it (nothing secret is printed):
 
+```sh
+aws ssm put-parameter --region eu-central-1 --name /guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN --type SecureString --overwrite --value "$(openssl rand -hex 32)"
+SECRET=$(aws ssm get-parameter --region eu-central-1 --name /guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN --with-decryption --query Parameter.Value --output text)
+TOKEN=$(aws ssm get-parameter --region eu-central-1 --name /guess-where-telegram-bot/TELEGRAM_BOT_TOKEN --with-decryption --query Parameter.Value --output text)
+curl -s "https://api.telegram.org/bot$TOKEN/setWebhook" --form-string "url={LAMBDA_FUNCTION_URL}" --form-string "secret_token=$SECRET"
 ```
-POST https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setWebhook?url={LAMBDA_FUNCTION_URL}
-```
+
+While the parameter still holds Terraform's `placeholder` value, every request is rejected.
 
 ## Photo Structure
 

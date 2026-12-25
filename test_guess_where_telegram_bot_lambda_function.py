@@ -59,7 +59,11 @@ class FakeTable:
 
 # The module under test calls SSM and reads env vars at import time, so fakes go in first.
 S3, TABLE = FakeS3(), FakeTable()
-_ssm = types.SimpleNamespace(get_parameter=lambda **kw: {'Parameter': {'Value': 'TEST_TOKEN'}})
+SSM_VALUES = {
+    '/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN': 'TEST_TOKEN',
+    '/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN': 'TEST_SECRET',
+}
+_ssm = types.SimpleNamespace(get_parameter=lambda **kw: {'Parameter': {'Value': SSM_VALUES[kw['Name']]}})
 _boto3 = types.ModuleType('boto3')
 _boto3.client = lambda service, *a, **k: S3 if service == 's3' else _ssm
 _boto3.resource = lambda *a, **k: types.SimpleNamespace(Table=lambda name: TABLE)
@@ -93,8 +97,10 @@ class BotTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def update(self, **body):
-        return bot.lambda_handler({'body': json.dumps(body)}, None)
+    def update(self, headers=None, **body):
+        if headers is None:
+            headers = {'x-telegram-bot-api-secret-token': 'TEST_SECRET'}
+        return bot.lambda_handler({'headers': headers, 'body': json.dumps(body)}, None)
 
     def send_text(self, text):
         return self.update(message={'chat': {'id': 123}, 'text': text})
@@ -233,6 +239,27 @@ class FilterButtonsTest(BotTestCase):
             self.assertEqual(self.tap('filter_done', self.menu())['statusCode'], 200)
         self.assertEqual(TABLE.items['123_filter']['filter'], '2018 2023')
         self.assertEqual(len(logs.records), 3)  # answer + progress edit + final edit
+
+
+class WebhookSecretTest(BotTestCase):
+    def assert_rejected(self, response):
+        self.assertEqual(response['statusCode'], 403)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(TABLE.puts, [])
+
+    def test_rejects_update_without_or_with_wrong_secret(self):
+        for headers in ({}, {'x-telegram-bot-api-secret-token': 'WRONG'}, {'x-telegram-bot-api-secret-token': 'ü'}):
+            with self.subTest(headers=headers):
+                self.setUp()
+                self.assert_rejected(self.update(headers=headers, message={'chat': {'id': 123}, 'text': '/random'}))
+
+    def test_rejects_event_without_headers_or_body(self):
+        self.assert_rejected(bot.lambda_handler({'body': 'not json'}, None))
+
+    def test_rejects_terraform_placeholder_as_secret(self):
+        with mock.patch.object(bot, 'WEBHOOK_SECRET_TOKEN', 'placeholder'):
+            self.assert_rejected(self.update(headers={'x-telegram-bot-api-secret-token': 'placeholder'},
+                                             message={'chat': {'id': 123}, 'text': '/random'}))
 
 
 if __name__ == '__main__':

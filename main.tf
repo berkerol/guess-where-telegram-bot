@@ -105,6 +105,16 @@ resource "aws_ssm_parameter" "ssm_parameter" {
   }
 }
 
+resource "aws_ssm_parameter" "webhook_secret_token" {
+  name  = "/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN"
+  type  = "SecureString"
+  value = "placeholder"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
 output "lambda_function_url" {
   value = aws_lambda_function_url.lambda_function_url.function_url
 }
