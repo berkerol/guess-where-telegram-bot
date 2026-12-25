@@ -23,12 +23,14 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
-def get_files(chat_id, set_filter: str):
+def get_files(chat_id, set_filter: str, before_build=None):
     files = []
     try:
         response = s3_client.get_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json')
         files = json.loads(response['Body'].read())
     except s3_client.exceptions.NoSuchKey:
+        if before_build:
+            before_build()
         paginator = s3_client.get_paginator('list_objects_v2')
         for prefix in set_filter.split(' '):
             if prefix == 'all':
@@ -39,24 +41,42 @@ def get_files(chat_id, set_filter: str):
     return files
 
 
-def send_telegram(payload, type_name):
-    with urllib.request.urlopen(urllib.request.Request(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/send{type_name}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})):
-        pass
+def call_telegram(method, payload):
+    with urllib.request.urlopen(urllib.request.Request(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})) as response:
+        return json.loads(response.read())['result']
 
 
 def send_telegram_message(chat_id, text):
-    send_telegram({
+    return call_telegram('sendMessage', {
         'chat_id': chat_id,
         'text': text
-    }, 'Message')
+    })
 
 
 def send_telegram_photo(chat_id, photo):
-    send_telegram({
+    call_telegram('sendPhoto', {
         'chat_id': chat_id,
         'photo': photo,
         'caption': 'Guess the city or country!'
-    }, 'Photo')
+    })
+
+
+def save_filter(chat_id, set_filter: str, before_build=None):
+    table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
+    get_files(chat_id, set_filter, before_build)
+
+
+def set_typed_filter(chat_id, set_filter: str):
+    progress = {}
+
+    def show_progress():
+        progress['message'] = send_telegram_message(chat_id, f'⏳ Setting filter to {set_filter}…')
+
+    save_filter(chat_id, set_filter, show_progress)
+    if progress:
+        call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': progress['message']['message_id'], 'text': f'Filter is set to {set_filter}'})
+    else:
+        send_telegram_message(chat_id, f'Filter is set to {set_filter}')
 
 
 def send_random_photo(chat_id, file_key):
@@ -107,10 +127,7 @@ def lambda_handler(event, context):  # pylint: disable=W0613
             table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
         send_random_photo(chat_id, random.choice(get_files(chat_id, set_filter)))
     elif text.startswith('/filter'):
-        set_filter = text[8:]
-        table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
-        get_files(chat_id, set_filter)
-        send_telegram_message(chat_id, f'Filter is set to {set_filter}')
+        set_typed_filter(chat_id, text[8:])
     else:
         check_location_guess(chat_id, text)
     return {
