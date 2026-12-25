@@ -35,11 +35,15 @@ PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo has been sent yet. Use /random first!'
-SCORE_FIELDS = ('city', 'country', 'wrong', 'skipped', 'streak', 'best_streak')
+SCORE_FIELDS = ('city', 'country', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
+CB_CHOOSE = 'hint_choose'
+CB_CHOICE = 'choice:'
+MAX_CHOICES = 4
 HINT_PARTS = {'hint_city': ('city',), 'hint_country': ('country',), 'hint_both': ('city', 'country')}
 HINT_KEYBOARD = {'inline_keyboard': [[{'text': 'City', 'callback_data': 'hint_city'},
                                       {'text': 'Country', 'callback_data': 'hint_country'},
-                                      {'text': 'Both', 'callback_data': 'hint_both'}]]}
+                                      {'text': 'Both', 'callback_data': 'hint_both'}],
+                                     [{'text': 'Choose Country', 'callback_data': CB_CHOOSE}]]}
 
 
 def get_files(chat_id, set_filter: str, before_build=None):
@@ -162,7 +166,7 @@ def send_photo(chat_id, file_key):
         logger.warning('Telegram rejected %s: %s', file_key, error)
         return False
     # saved only after sending, so a guess is never graded against a photo that never arrived
-    table.put_item(Item={'chat_id': str(chat_id), 'city': city.lower(), 'country': country.lower()})
+    table.put_item(Item={'chat_id': str(chat_id), 'city': city.lower(), 'country': country.lower(), 'key': file_key})
     return True
 
 
@@ -247,6 +251,82 @@ def handle_hint_callback(callback_query):
     try_call_telegram('editMessageText', {'chat_id': message['chat']['id'], 'message_id': message['message_id'], 'text': text})
 
 
+def photo_year(file_key):
+    year = file_key.removeprefix(S3_BUCKET_PREFIX).split('/')[0]
+    return year if len(year) == 4 and year.isdigit() else None
+
+
+def country_choices(chat_id, photo):
+    # the photo's country plus up to 3 others from the filter, same year first: one trip's countries are the likeliest mix-ups
+    files, _ = get_files(chat_id, current_filter(chat_id))
+    names, by_year = {}, {}
+    for file_key in files:
+        _, country = helper.extract_city_and_country(file_key, S3_BUCKET_PREFIX)
+        names.setdefault(country.lower(), country)
+        by_year.setdefault(photo_year(file_key), set()).add(country.lower())
+    answer = photo['country']
+    year = photo_year(photo.get('key', ''))
+    same_year = sorted(by_year.get(year, set()) - {answer}) if year else []
+    others = sorted(set(names) - {answer} - set(same_year))
+    wrong = random.sample(same_year, min(MAX_CHOICES - 1, len(same_year)))
+    wrong += random.sample(others, min(MAX_CHOICES - 1 - len(wrong), len(others)))
+    choices = [names.get(answer, answer.title())] + [names[country] for country in wrong]
+    random.shuffle(choices)
+    return choices
+
+
+def handle_choose_callback(callback_query):
+    answer_callback(callback_query)
+    message = callback_query.get('message')
+    if not message:
+        return
+    target = {'chat_id': message['chat']['id'], 'message_id': message['message_id']}
+    photo = open_photo(target['chat_id'])
+    if not photo:
+        try_call_telegram('editMessageText', {**target, 'text': NO_PHOTO_TEXT})
+        return
+    choices = photo.get('choices') or country_choices(target['chat_id'], photo)
+    if len(choices) < 2:
+        try_call_telegram('editMessageText', {**target, 'text': "Your filter has only one country, so there's nothing to choose from."})
+        return
+    if 'choices' not in photo:
+        # saved with the open question: tapping again shows the same options, and the next photo drops them
+        table.put_item(Item={**photo, 'choices': choices})
+    buttons = [{'text': choice, 'callback_data': f'{CB_CHOICE}{i}'} for i, choice in enumerate(choices)]
+    keyboard = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    try_call_telegram('editMessageText', {**target, 'text': 'Which country?', 'reply_markup': {'inline_keyboard': keyboard}})
+
+
+def handle_choice_callback(callback_query):
+    answer_callback(callback_query)
+    message = callback_query.get('message')
+    if not message:
+        return
+    chat_id = message['chat']['id']
+    photo = open_photo(chat_id)
+    options = {f'{CB_CHOICE}{i}': choice for i, choice in enumerate((photo or {}).get('choices', []))}
+    picked = options.get(callback_query.get('data'))
+    if not photo:
+        text = NO_PHOTO_TEXT
+    elif picked is None:
+        text = 'These options were for an earlier photo. Send /hint again.'
+    else:
+        text = grade(chat_id, photo, 'choice' if picked.lower() == photo['country'] else 'wrong')
+    try_call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': message['message_id'], 'text': text})
+
+
+def handle_callback(callback_query):
+    data = callback_query.get('data', '')
+    if data in HINT_PARTS:
+        handle_hint_callback(callback_query)
+    elif data == CB_CHOOSE:
+        handle_choose_callback(callback_query)
+    elif data.startswith(CB_CHOICE):
+        handle_choice_callback(callback_query)
+    else:
+        handle_filter_callback(callback_query)
+
+
 def skip_photo(chat_id):
     photo = open_photo(chat_id)
     if not photo:
@@ -264,10 +344,10 @@ def get_score(chat_id):
 
 
 def record_result(chat_id, result):
-    # result is 'city' or 'country' (correct), 'wrong' or 'skipped'; returns the updated score
+    # result is 'city', 'country' or 'choice' (correct), 'wrong' or 'skipped'; returns the updated score
     score = get_score(chat_id)
     score[result] += 1
-    if result in ('city', 'country'):
+    if result in ('city', 'country', 'choice'):
         score['streak'] += 1
         score['best_streak'] = max(score['best_streak'], score['streak'])
     else:
@@ -282,29 +362,38 @@ def streak_text(score):
 
 def send_score(chat_id):
     score = get_score(chat_id)
-    send_telegram_message(chat_id, f"✅ {score['city'] + score['country']} correct ({score['city']} city, {score['country']} country)\n"
+    correct = score['city'] + score['country'] + score['choice']
+    send_telegram_message(chat_id, f"✅ {correct} correct ({score['city']} city, {score['country']} country, {score['choice']} by choice)\n"
                                    f"❌ {score['wrong']} wrong · ⏭️ {score['skipped']} skipped\n"
                                    f"🔥 Streak: {score['streak']} (best {score['best_streak']})")
 
 
+def grade(chat_id, photo, result):
+    # closes the open question, records the result and returns the reply
+    table.delete_item(Key={'chat_id': str(chat_id)})
+    score = record_result(chat_id, result)
+    city, country = photo['city'].title(), photo['country'].title()
+    if result == 'wrong':
+        return f'❌ Wrong! The correct location was: {city} in {country}'
+    if result == 'city':
+        return f'✅ Correct!{streak_text(score)}'
+    return f'✅ Correct! City was {city}{streak_text(score)}'
+
+
 def check_location_guess(chat_id, text):
     user_guess = text.lower().strip()
-    correct_location = table.get_item(Key={'chat_id': str(chat_id)})
-
-    if 'Item' not in correct_location:
+    photo = open_photo(chat_id)
+    if not photo:
         send_telegram_message(chat_id, NO_PHOTO_TEXT)
         return
-
-    table.delete_item(Key={'chat_id': str(chat_id)})
-    city = correct_location['Item']['city']
-    country = correct_location['Item']['country']
+    city, country = photo['city'], photo['country']
     if user_guess == city or user_guess in city.split(' '):
-        send_telegram_message(chat_id, f"✅ Correct!{streak_text(record_result(chat_id, 'city'))}")
+        result = 'city'
     elif user_guess == country or user_guess in country.split(' '):
-        send_telegram_message(chat_id, f"✅ Correct! City was {city.title()}{streak_text(record_result(chat_id, 'country'))}")
+        result = 'country'
     else:
-        record_result(chat_id, 'wrong')
-        send_telegram_message(chat_id, f'❌ Wrong! The correct location was: {city.title()} in {country.title()}')
+        result = 'wrong'
+    send_telegram_message(chat_id, grade(chat_id, photo, result))
 
 
 def is_from_telegram(event):
@@ -333,10 +422,7 @@ def lambda_handler(event, context):  # pylint: disable=W0613
     chat_id = message.get('chat', {}).get('id', '')
     text = message.get('text', '')
     if 'callback_query' in body:
-        if body['callback_query'].get('data') in HINT_PARTS:
-            handle_hint_callback(body['callback_query'])
-        else:
-            handle_filter_callback(body['callback_query'])
+        handle_callback(body['callback_query'])
     elif chat_id == '' or text == '':
         # edited messages, status updates, other media: still answered with 200, or Telegram keeps resending them
         if chat_id != '' and any(key in message for key in GUESS_LIKE_MEDIA):
