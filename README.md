@@ -24,7 +24,7 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 | `/hint` | Shows the first letters of the city or country, or lets you choose the country from up to 4 options. |
 | `/skip` | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
 | `/score` | Shows how many you got right, wrong or skipped, and your current and best streak. |
-| `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸`. Each button shows how many photos it holds. |
+| `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸` (`◂ Years` goes back). Each button shows how many photos it holds. |
 | `/terms` | Shows the terms and privacy note. |
 | `/paysupport` | Shows how to get help with a payment. |
 

@@ -37,6 +37,7 @@ CB_COUNTRIES = 'filter_countries'
 CB_COUNTRY = 'filter_country:'
 CB_ALL_COUNTRIES = 'filter_all_countries'
 CB_COUNTRIES_DONE = 'filter_countries_done'
+CB_YEARS = 'filter_years'
 COUNTRY_PAGE = 'Pick countries for years: '
 TOTALS_METADATA = 'photo-counts'
 ALLOWLIST_PARAMETER = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
@@ -247,7 +248,8 @@ def filter_keyboard(labels, ticked):
 
 
 def country_keyboard(labels, ticked):
-    return toggle_keyboard(labels, ticked, CB_COUNTRY, [{'text': 'All countries', 'callback_data': CB_ALL_COUNTRIES},
+    return toggle_keyboard(labels, ticked, CB_COUNTRY, [{'text': '◂ Years', 'callback_data': CB_YEARS},
+                                                        {'text': 'All', 'callback_data': CB_ALL_COUNTRIES},
                                                         {'text': 'Done', 'callback_data': CB_COUNTRIES_DONE}])
 
 
@@ -378,7 +380,7 @@ def handle_country_callback(callback_query):
     years = message['text'].removeprefix(COUNTRY_PAGE)
     data = callback_query.get('data', '')
     if data == CB_COUNTRIES_DONE and not ticked:
-        answer_callback(callback_query, 'Tick at least one country, or press All countries')
+        answer_callback(callback_query, 'Tick at least one country, or press All')
         return
     answer_callback(callback_query)
     target = {'chat_id': message['chat']['id'], 'message_id': message['message_id']}
@@ -392,6 +394,11 @@ def handle_country_callback(callback_query):
     elif data == CB_COUNTRIES_DONE:
         # every country ticked means no country limit, which also reuses the years' cache
         apply_menu_filter(target, years if ticked == set(countries) else f"{years} | {', '.join(c for c in countries if c in ticked)}")
+    elif data == CB_YEARS:
+        # back to the year screen with the years from the text; unsaved country ticks are dropped
+        labels = year_labels(photo_counts(lambda: try_call_telegram('editMessageText', {**target, 'text': '⏳ Counting photos…'})))
+        try_call_telegram('editMessageText', {**target, 'text': f"Current filter: {stored_filter(target['chat_id'])}",
+                                              'reply_markup': filter_keyboard(labels, set(labels) if years == 'all' else set(years.split()))})
 
 
 def current_filter(chat_id):
@@ -502,7 +509,7 @@ def handle_callback(callback_query):
         handle_choose_callback(callback_query)
     elif data.startswith(CB_CHOICE):
         handle_choice_callback(callback_query)
-    elif data.startswith(CB_COUNTRY) or data in (CB_ALL_COUNTRIES, CB_COUNTRIES_DONE):
+    elif data.startswith(CB_COUNTRY) or data in (CB_ALL_COUNTRIES, CB_COUNTRIES_DONE, CB_YEARS):
         handle_country_callback(callback_query)
     else:
         handle_filter_callback(callback_query)

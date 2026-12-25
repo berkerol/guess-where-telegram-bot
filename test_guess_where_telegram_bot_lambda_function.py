@@ -388,9 +388,9 @@ class CountryFilterTest(BotTestCase):
         self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
         method, payload = self.calls[1]
         self.assertEqual((method, payload['chat_id'], payload['message_id'], payload['text']), ('editMessageText', 123, 77, self.PAGE + '2023'))
-        self.assertEqual(texts(payload['reply_markup']), [['Costa Rica (1)', 'Italy (1)'], ['All countries', 'Done']])
+        self.assertEqual(texts(payload['reply_markup']), [['Costa Rica (1)', 'Italy (1)'], ['◂ Years', 'All', 'Done']])
         self.assertEqual([b['callback_data'] for row in payload['reply_markup']['inline_keyboard'] for b in row],
-                         ['filter_country:Costa Rica', 'filter_country:Italy', 'filter_all_countries', 'filter_countries_done'])
+                         ['filter_country:Costa Rica', 'filter_country:Italy', 'filter_years', 'filter_all_countries', 'filter_countries_done'])
         self.assertEqual(TABLE.puts, [])
 
     def test_countries_of_all_years_when_none_or_every_year_ticked(self):
@@ -399,7 +399,7 @@ class CountryFilterTest(BotTestCase):
                 self.setUp()
                 self.tap('filter_countries', self.year_menu(ticked))
                 self.assertEqual(self.calls[1][1]['text'], self.PAGE + 'all')
-                self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Costa Rica (1)', 'France (1)'], ['Italy (2)', 'Portugal (1)'], ['All countries', 'Done']])
+                self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Costa Rica (1)', 'France (1)'], ['Italy (2)', 'Portugal (1)'], ['◂ Years', 'All', 'Done']])
 
     def test_countries_of_current_filter_start_ticked(self):
         self.set_stored_filter('2023 | italy')
@@ -410,13 +410,26 @@ class CountryFilterTest(BotTestCase):
         S3.photos = [self.ROME, 'Photos/2018/Bosnia, Herzegovina/Sarajevo/1.jpg', 'Photos/2018/A|B/C/1.jpg', f"Photos/2018/{'x' * 50}/C/1.jpg"]
         self.cache_all()
         self.tap('filter_countries', self.year_menu({'2018'}))  # 'filter_country:' (15) + 50 = 65 bytes
-        self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Italy (1)'], ['All countries', 'Done']])
+        self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Italy (1)'], ['◂ Years', 'All', 'Done']])
+
+    def test_years_button_goes_back_with_the_years_still_ticked(self):
+        for years, expected in (('2023', [['2018 (2)', '✅ 2023 (2)'], ['2024 (1)']]), ('all', [['✅ 2018 (2)', '✅ 2023 (2)'], ['✅ 2024 (1)']])):
+            with self.subTest(years=years):
+                self.setUp()
+                self.set_stored_filter('2023 | Italy')
+                self.tap('filter_years', self.country_menu(years, ['Costa Rica', 'Italy'], {'Italy'}))
+                self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
+                method, payload = self.calls[1]
+                self.assertEqual((method, payload['chat_id'], payload['message_id'], payload['text']),
+                                 ('editMessageText', 123, 77, 'Current filter: 2023 | Italy'))
+                self.assertEqual(texts(payload['reply_markup']), expected + [['All', 'Countries ▸', 'Done']])
+                self.assertEqual((TABLE.puts, S3.puts), ([], []))  # nothing saved, nothing rebuilt
 
     def test_country_toggle_flips_one_country_in_place(self):
         self.tap('filter_country:Costa Rica', self.country_menu('2023', ['Costa Rica', 'Italy'], {'Italy'}))
         method, payload = self.calls[1]
         self.assertEqual((method, payload['chat_id'], payload['message_id']), ('editMessageReplyMarkup', 123, 77))
-        self.assertEqual(texts(payload['reply_markup']), [['✅ Costa Rica (1)', '✅ Italy (1)'], ['All countries', 'Done']])
+        self.assertEqual(texts(payload['reply_markup']), [['✅ Costa Rica (1)', '✅ Italy (1)'], ['◂ Years', 'All', 'Done']])
         self.assertEqual(TABLE.puts, [])
 
     def test_done_saves_years_and_countries(self):
@@ -441,7 +454,7 @@ class CountryFilterTest(BotTestCase):
                 self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
                 method, payload = self.calls[1]
                 self.assertEqual((method, payload['chat_id'], payload['message_id']), ('editMessageReplyMarkup', 123, 77))
-                self.assertEqual(texts(payload['reply_markup']), expected + [['All countries', 'Done']])
+                self.assertEqual(texts(payload['reply_markup']), expected + [['◂ Years', 'All', 'Done']])
                 self.assertEqual(TABLE.puts, [])
 
     def test_done_with_every_country_ticked_saves_only_the_years(self):
@@ -450,7 +463,7 @@ class CountryFilterTest(BotTestCase):
 
     def test_done_with_nothing_ticked_keeps_menu(self):
         self.tap('filter_countries_done', self.country_menu('2023', ['Costa Rica', 'Italy'], ()))
-        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': 'Tick at least one country, or press All countries'})])
+        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': 'Tick at least one country, or press All'})])
         self.assertEqual(TABLE.puts, [])
 
     def test_expired_country_menu(self):
@@ -479,7 +492,7 @@ class PhotoTotalsTest(BotTestCase):
         self.store_totals()
         self.update(callback_query={'id': 'cb1', 'data': 'filter_countries', 'message': {
             'message_id': 77, 'chat': {'id': 123}, 'reply_markup': bot.filter_keyboard(labels('2018', '2023'), {'2023'})}})
-        self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Costa Rica (3)', 'Italy (2)'], ['All countries', 'Done']])
+        self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Costa Rica (3)', 'Italy (2)'], ['◂ Years', 'All', 'Done']])
 
     def test_building_the_all_cache_stores_totals(self):
         S3.photos = ['Photos/2018/Italy/Rome/1.jpg', 'Photos/2023/2023-05-18 - 1 - Italy - Desenzano del Garda/2.jpg',
