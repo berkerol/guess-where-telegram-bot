@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from datetime import datetime, timezone
 
 import boto3
 
@@ -39,6 +40,26 @@ CB_COUNTRIES_DONE = 'filter_countries_done'
 COUNTRY_PAGE = 'Pick countries for years: '
 TOTALS_METADATA = 'photo-counts'
 ALLOWLIST_PARAMETER = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
+SUPPORT_CONTACT = '@berk_erol'  # shown by /paysupport
+SUBSCRIPTION_SECONDS = 2592000  # Telegram only allows 30-day Star subscriptions
+# invoice payload: price in Stars; at 2 per photo the month pays off from 250 photos, so packs suit casual players
+PRODUCTS = {'month': 500, 'photos:5': 10, 'photos:10': 20, 'photos:50': 100, 'photos:100': 200}
+INVOICE_LINKS = {}  # payload: invoice link, created once per Lambda copy
+PRICES_TEXT = ('⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.\n'
+               'By paying you agree to the /terms.')
+OFFER_TEXT = 'Guess Where is a paid game: guess the city or country of travel photos.\n' + PRICES_TEXT
+OUT_OF_PHOTOS_TEXT = "You've used all your photos. Get more to keep playing:\n" + PRICES_TEXT
+PRICE_CHANGED_TEXT = 'This offer has changed. Send /start to see the current one.'
+TERMS_TEXT = (
+    'Terms\n'
+    '• You pay in Telegram Stars for access to this guessing game: a month of unlimited photos that renews every 30 days '
+    'until you cancel it in Telegram, or a pack of photos where each photo shown uses one. Pack photos never expire.\n'
+    "• The photos are the owner's own travel photos, shown only for the game. Don't copy or share them.\n"
+    '• For problems or refunds, use /paysupport. Telegram support can\'t help with purchases made in this bot.\n'
+    '• The game may change or stop. If it stops, the unused part of a month and unused pack photos are refunded on request.\n\n'
+    'Privacy\n'
+    'The bot stores your chat id, the photo you are guessing, your filter, score and payments, only to run the game. '
+    'Nothing is shared. Ask via /paysupport to have it deleted.')
 BUTTONS_PER_ROW = 2  # labels carry photo counts, so 3 per row would get cut off on a phone
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
@@ -266,10 +287,14 @@ def send_photo(chat_id, file_key):
         return False
     # saved only after sending, so a guess is never graded against a photo that never arrived
     table.put_item(Item={'chat_id': str(chat_id), 'city': city.lower(), 'country': country.lower(), 'key': file_key})
+    use_photo_credit(chat_id)
     return True
 
 
 def send_random_photo(chat_id, set_filter: str):
+    if not can_get_photo(chat_id):
+        send_offer(chat_id, OUT_OF_PHOTOS_TEXT)
+        return
     files, _ = get_files(set_filter)
     total = len(files)
     sent = False
@@ -568,19 +593,131 @@ def load_allowed_chat_ids():
 ALLOWED_CHAT_IDS = load_allowed_chat_ids()
 
 
-def turned_away(body, chat_id):
-    # the photos are private: other chats only learn their id, to send to the owner
+def paid_access(chat_id):
+    return table.get_item(Key={'chat_id': f'{chat_id}_access'}).get('Item', {})
+
+
+def has_month(access):
+    return int(access.get('subscribed_until', 0)) > time.time()
+
+
+def can_get_photo(chat_id):
+    if str(chat_id) in ALLOWED_CHAT_IDS:
+        return True
+    access = paid_access(chat_id)
+    return has_month(access) or int(access.get('credits', 0)) > 0
+
+
+def use_photo_credit(chat_id):
+    # a pack photo is used once it arrived; the allowlist and a running month don't count photos
+    if str(chat_id) in ALLOWED_CHAT_IDS:
+        return
+    access = paid_access(chat_id)
+    if not has_month(access) and int(access.get('credits', 0)) > 0:
+        table.put_item(Item={**access, 'credits': int(access['credits']) - 1})
+
+
+def invoice_link(payload):
+    # anyone can pay a link and the payer comes with the payment, so one link per product and Lambda copy is enough
+    if payload not in INVOICE_LINKS:
+        if payload == 'month':
+            title, extra = 'Guess Where: 1 month', {'subscription_period': SUBSCRIPTION_SECONDS}
+            description = 'Unlimited photos for 30 days. Renews every 30 days until you cancel it in Telegram.'
+        else:
+            photos = payload.removeprefix('photos:')
+            title, extra = f'Guess Where: {photos} photos', {}
+            description = f'{photos} photos to guess. Each photo shown uses one, and they never expire.'
+        INVOICE_LINKS[payload] = call_telegram('createInvoiceLink', {
+            'title': title, 'description': description, 'payload': payload, 'provider_token': '', 'currency': 'XTR',
+            'prices': [{'label': title, 'amount': PRODUCTS[payload]}], **extra})
+    return INVOICE_LINKS[payload]
+
+
+def send_offer(chat_id, text):
+    buttons = [{'text': f"⭐ {stars} · {'1 month, unlimited' if payload == 'month' else payload.removeprefix('photos:') + ' photos'}",
+                'url': invoice_link(payload)} for payload, stars in PRODUCTS.items()]
+    keyboard = [buttons[:1]] + [buttons[i:i + 2] for i in range(1, len(buttons), 2)]
+    try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': text, 'reply_markup': {'inline_keyboard': keyboard}})
+
+
+def day_text(timestamp):
+    when = datetime.fromtimestamp(int(timestamp), timezone.utc)
+    return f'{when.day} {when:%b %Y}'
+
+
+def answer_pre_checkout(query):
+    # Telegram cancels the payment unless this is answered within 10 seconds
+    ok = query.get('currency') == 'XTR' and PRODUCTS.get(query.get('invoice_payload')) == query.get('total_amount')
+    answer = {'pre_checkout_query_id': query['id'], 'ok': ok}
+    if not ok:
+        answer['error_message'] = PRICE_CHANGED_TEXT
+    call_telegram('answerPreCheckoutQuery', answer)
+
+
+def record_payment(chat_id, payment):
+    access = paid_access(chat_id) or {'chat_id': f'{chat_id}_access'}
+    payload = payment.get('invoice_payload')
+    # the charge id is what a refund needs
+    receipt = {'charge_id': payment['telegram_payment_charge_id'], 'payload': payload, 'stars': payment['total_amount'], 'paid_at': int(time.time())}
+    access['payments'] = access.get('payments', []) + [receipt]
+    renewal = False
+    if payload == 'month':
+        access['subscribed_until'] = payment.get('subscription_expiration_date', int(time.time()) + SUBSCRIPTION_SECONDS)
+        renewal = bool(payment.get('is_recurring') and not payment.get('is_first_recurring'))
+        until = day_text(access['subscribed_until'])
+        text = f'⭐ Your month renewed: unlimited photos until {until}.' if renewal else f'⭐ Thanks! Unlimited photos until {until}.'
+    elif payload in PRODUCTS:
+        photos = int(payload.removeprefix('photos:'))
+        access['credits'] = int(access.get('credits', 0)) + photos
+        text = f'⭐ Thanks! {photos} photos added.'
+    else:  # only if the products changed between checkout and payment
+        logger.error('Payment for unknown product %s', payload)
+        renewal, text = True, 'Thanks! Something went wrong with this payment, please use /paysupport.'
+    table.put_item(Item=access)
+    send_telegram_message(chat_id, text)
+    if not renewal and not open_photo(chat_id):
+        send_random(chat_id)
+
+
+def send_terms(chat_id):
+    send_telegram_message(chat_id, TERMS_TEXT)
+
+
+def send_paysupport(chat_id):
+    send_telegram_message(chat_id, f'For payment problems or a refund, message {SUPPORT_CONTACT} and include your chat id: {chat_id}. '
+                                   "Telegram support can't help with purchases made in this bot.")
+
+
+def turned_away(body, chat_id, text):
+    # the photos are private: groups need the allowlist, a private chat can also pay
     callback_query = body.get('callback_query')
     if callback_query:
         chat_id = (callback_query.get('message') or {}).get('chat', {}).get('id') or callback_query.get('from', {}).get('id', '')
-    if chat_id == '' or str(chat_id) in ALLOWED_CHAT_IDS:
+    if chat_id == '' or str(chat_id) in ALLOWED_CHAT_IDS or text in ('/terms', '/paysupport'):
         return False
-    text = f'This bot is private. Send this id to the owner: {chat_id}'
+    if int(chat_id) < 0:  # a group: a month or pack belongs to one person
+        reply = f'This bot is private. Send this id to the owner: {chat_id}'
+        if callback_query:
+            answer_callback(callback_query, reply)
+        else:
+            try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': reply})
+        return True
+    if can_get_photo(chat_id) or open_photo(chat_id):  # an open photo was paid for, so it can still be answered
+        return False
     if callback_query:
-        answer_callback(callback_query, text)
-    else:
-        try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': text})
+        answer_callback(callback_query)
+    send_offer(chat_id, OFFER_TEXT)
     return True
+
+
+def handled_payment(body, message, chat_id):
+    if 'pre_checkout_query' in body:
+        answer_pre_checkout(body['pre_checkout_query'])
+        return True
+    if 'successful_payment' in message:
+        record_payment(chat_id, message['successful_payment'])
+        return True
+    return False
 
 
 def is_from_telegram(event):
@@ -599,7 +736,8 @@ def send_random(chat_id):
 # Keys drop the emoji variation selector (U+FE0F), so a label matches whether or not a client keeps it.
 COMMANDS = {key.replace('\ufe0f', ''): handler for key, handler in (
     ('/start', skip_photo), ('/skip', skip_photo), (SKIP_LABEL, skip_photo),
-    ('/hint', send_hint_menu), (HINT_LABEL, send_hint_menu), ('/score', send_score), (SCORE_LABEL, send_score))}
+    ('/hint', send_hint_menu), (HINT_LABEL, send_hint_menu), ('/score', send_score), (SCORE_LABEL, send_score),
+    ('/terms', send_terms), ('/paysupport', send_paysupport))}
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
@@ -612,7 +750,10 @@ def lambda_handler(event, context):  # pylint: disable=W0613
     message = body.get('message', {})
     chat_id = message.get('chat', {}).get('id', '')
     text = message.get('text', '')
-    if turned_away(body, chat_id):
+    # payments come before the access check: the payer isn't allowed in yet
+    if handled_payment(body, message, chat_id):
+        return {'statusCode': 200, 'body': json.dumps('Payment is handled')}
+    if turned_away(body, chat_id, text):
         return {'statusCode': 200, 'body': json.dumps('Chat is not allowed')}
     command = COMMANDS.get(text.replace('\ufe0f', ''))
     if 'callback_query' in body:

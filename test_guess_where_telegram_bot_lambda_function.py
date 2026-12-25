@@ -6,6 +6,7 @@ import os
 import sys
 import types
 import unittest
+import time
 import urllib.error
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -115,6 +116,7 @@ class BotTestCase(unittest.TestCase):
     def setUp(self):
         S3.__init__()
         TABLE.__init__()
+        bot.INVOICE_LINKS.clear()
         self.calls, self.fail_methods, self.fail_code, self.bad_photos = [], set(), 400, set()
 
         def fake_urlopen(request):
@@ -124,7 +126,8 @@ class BotTestCase(unittest.TestCase):
             rejected_photo = method == 'sendPhoto' and payload['photo'].removeprefix('https://example.invalid/') in self.bad_photos
             if method in self.fail_methods or rejected_photo:
                 raise urllib.error.HTTPError(request.full_url, self.fail_code, 'Error', {}, None)
-            reply = {'ok': True, 'result': {'message_id': 55}}
+            result = f"https://t.me/$invoice-{payload['payload']}" if method == 'createInvoiceLink' else {'message_id': 55}
+            reply = {'ok': True, 'result': result}
             return contextlib.nullcontext(io.BytesIO(json.dumps(reply).encode()))
 
         patcher = mock.patch('urllib.request.urlopen', fake_urlopen)
@@ -496,18 +499,18 @@ class AllowlistTest(BotTestCase):
     def private(self, chat_id):
         return f'This bot is private. Send this id to the owner: {chat_id}'
 
-    def test_other_chats_get_their_id_and_nothing_else(self):
+    def test_other_groups_get_their_id_and_nothing_else(self):
         for message in ({'text': '/skip'}, {'text': 'rome'}, {'text': '/filter'}, {'sticker': {'file_id': 'x'}}):
             with self.subTest(message=message):
                 self.setUp()
-                self.assertEqual(self.update(message={'chat': {'id': 789}, **message})['statusCode'], 200)
-                self.assertEqual(self.calls, [('sendMessage', {'chat_id': 789, 'text': self.private(789)})])
+                self.assertEqual(self.update(message={'chat': {'id': -100789}, **message})['statusCode'], 200)
+                self.assertEqual(self.calls, [('sendMessage', {'chat_id': -100789, 'text': self.private(-100789)})])
                 self.assertEqual((TABLE.puts, S3.puts), ([], []))
 
-    def test_other_chats_button_taps_get_the_same_answer(self):
+    def test_other_groups_button_taps_get_the_same_answer(self):
         self.update(callback_query={'id': 'cb1', 'data': 'hint_city', 'from': {'id': 789},
-                                    'message': {'message_id': 77, 'chat': {'id': 789}}})
-        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': self.private(789)})])
+                                    'message': {'message_id': 77, 'chat': {'id': -100789}}})
+        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': self.private(-100789)})])
 
     def test_list_is_read_once_not_per_message(self):
         with mock.patch.dict(SSM_VALUES, clear=False) as values:
@@ -526,11 +529,146 @@ class AllowlistTest(BotTestCase):
             self.assertEqual(bot.load_allowed_chat_ids(), set())
         with mock.patch.object(bot, 'ALLOWED_CHAT_IDS', set()):
             self.send_text('/skip')
-        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.private(123)})])
+        self.assertEqual(self.calls[-1][1]['text'], bot.OFFER_TEXT)  # no free access: the owner is offered a payment like anyone
+        self.assertNotIn('sendPhoto', [method for method, _ in self.calls])
 
     def test_updates_without_a_chat_are_still_ignored(self):
         self.assertEqual(self.update(my_chat_member={'chat': {'id': 789}, 'new_chat_member': {'status': 'kicked'}})['statusCode'], 200)
         self.assertEqual(self.calls, [])
+
+
+class PaymentTest(BotTestCase):
+    STRANGER = 789
+    MONTH = 30 * 24 * 3600
+
+    def send(self, text, chat=STRANGER):
+        return self.update(message={'chat': {'id': chat}, 'text': text})
+
+    def give(self, **fields):
+        TABLE.items[f'{self.STRANGER}_access'] = {'chat_id': f'{self.STRANGER}_access', **fields}
+
+    def access(self):
+        return TABLE.items.get(f'{self.STRANGER}_access', {})
+
+    def pay(self, payload, stars, **extra):
+        return self.update(message={'chat': {'id': self.STRANGER}, 'from': {'id': self.STRANGER}, 'successful_payment': {
+            'currency': 'XTR', 'total_amount': stars, 'invoice_payload': payload,
+            'telegram_payment_charge_id': f'charge-{payload}', 'provider_payment_charge_id': '', **extra}})
+
+    def methods(self):
+        return [method for method, _ in self.calls]
+
+    def texts_sent(self):
+        return [payload['text'] for method, payload in self.calls if method == 'sendMessage']
+
+    def day(self, timestamp):
+        when = datetime.fromtimestamp(timestamp, timezone.utc)
+        return f'{when.day} {when:%b %Y}'
+
+    def test_stranger_gets_the_offer_with_five_ways_to_pay(self):
+        self.send('/skip')
+        links = [payload for method, payload in self.calls if method == 'createInvoiceLink']
+        self.assertEqual([(p['payload'], p['prices'][0]['amount'], p.get('subscription_period')) for p in links],
+                         [('month', 500, 2592000), ('photos:5', 10, None), ('photos:10', 20, None), ('photos:50', 100, None), ('photos:100', 200, None)])
+        self.assertTrue(all(p['currency'] == 'XTR' and p['provider_token'] == '' and len(p['prices']) == 1 for p in links))
+        self.assertTrue(all(1 <= len(p['title']) <= 32 and 1 <= len(p['description']) <= 255 for p in links))  # Telegram's limits
+        method, payload = self.calls[-1]
+        self.assertEqual((method, payload['chat_id'], payload['text']), ('sendMessage', 789, bot.OFFER_TEXT))
+        self.assertEqual([[(b['text'], b['url']) for b in row] for row in payload['reply_markup']['inline_keyboard']], [
+            [('⭐ 500 · 1 month, unlimited', 'https://t.me/$invoice-month')],
+            [('⭐ 10 · 5 photos', 'https://t.me/$invoice-photos:5'), ('⭐ 20 · 10 photos', 'https://t.me/$invoice-photos:10')],
+            [('⭐ 100 · 50 photos', 'https://t.me/$invoice-photos:50'), ('⭐ 200 · 100 photos', 'https://t.me/$invoice-photos:100')]])
+        self.assertIn('⭐ 2 per photo', bot.OFFER_TEXT)
+        self.assertEqual(TABLE.puts, [])
+        self.assertNotIn('sendPhoto', self.methods())
+
+    def test_invoice_links_are_created_once_per_lambda_copy(self):
+        self.send('/skip')
+        self.send('rome')
+        self.assertEqual(self.methods().count('createInvoiceLink'), 5)
+
+    def test_stranger_button_tap_gets_the_offer(self):
+        self.update(callback_query={'id': 'cb1', 'data': 'hint_city', 'from': {'id': 789},
+                                    'message': {'message_id': 77, 'chat': {'id': 789}}})
+        self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
+        self.assertEqual(self.texts_sent(), [bot.OFFER_TEXT])
+
+    def test_terms_and_paysupport_answer_everyone(self):
+        self.send('/terms')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 789, 'text': bot.TERMS_TEXT})])
+        self.setUp()
+        self.send('/paysupport')
+        [text] = self.texts_sent()
+        self.assertIn(bot.SUPPORT_CONTACT, text)
+        self.assertIn('789', text)
+        self.assertIn("Telegram support can't help", text)
+
+    def test_pre_checkout_accepts_only_known_products_at_their_price(self):
+        for payload, amount, currency, ok in (('photos:5', 10, 'XTR', True), ('month', 500, 'XTR', True), ('photos:5', 25, 'XTR', False),
+                                              ('photos:7', 35, 'XTR', False), ('month', 500, 'EUR', False)):
+            with self.subTest(payload=payload, amount=amount, currency=currency):
+                self.setUp()
+                self.update(pre_checkout_query={'id': 'pc1', 'from': {'id': 789}, 'currency': currency,
+                                                'total_amount': amount, 'invoice_payload': payload})
+                expected = {'pre_checkout_query_id': 'pc1', 'ok': ok}
+                if not ok:
+                    expected['error_message'] = bot.PRICE_CHANGED_TEXT
+                self.assertEqual(self.calls, [('answerPreCheckoutQuery', expected)])
+
+    def test_pack_payment_adds_photos_and_starts_the_game(self):
+        self.pay('photos:10', 20)
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 789, 'text': '⭐ Thanks! 10 photos added.'}))
+        self.assertEqual(self.methods()[-1], 'sendPhoto')
+        self.assertEqual(self.access()['credits'], 9)  # the first photo used one
+        self.assertEqual(self.access()['payments'], [{'charge_id': 'charge-photos:10', 'payload': 'photos:10', 'stars': 20, 'paid_at': mock.ANY}])
+
+    def test_photos_count_down_and_the_last_one_can_still_be_answered(self):
+        self.give(credits=1)
+        self.send('/skip')
+        self.assertEqual((self.methods(), self.access()['credits']), (['sendPhoto'], 0))
+        self.send('rome')  # the open photo was paid for
+        self.assertEqual(self.texts_sent(), ['✅ Correct!', bot.OUT_OF_PHOTOS_TEXT])
+        self.assertEqual(self.methods().count('sendPhoto'), 1)
+
+    def test_out_of_photos_repeats_the_prices_and_terms(self):
+        self.assertEqual(bot.OUT_OF_PHOTOS_TEXT.splitlines(), ["You've used all your photos. Get more to keep playing:"] + bot.OFFER_TEXT.splitlines()[1:])
+        self.assertEqual(bot.OFFER_TEXT.splitlines()[1:], ['⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.',
+                                                          'By paying you agree to the /terms.'])
+
+    def test_a_rejected_photo_uses_no_photo(self):
+        self.give(credits=2)
+        S3.objects['cache/all.json'] = json.dumps(['Photos/2018/France/Paris/2.jpg', 'Photos/2018/Italy/Rome/1.jpg']).encode()
+        self.bad_photos = {'Photos/2018/France/Paris/2.jpg'}
+        with mock.patch('random.choice', side_effect=lambda seq: seq[0]), self.assertLogs(level='WARNING'):
+            self.send('/skip')
+        self.assertEqual(self.access()['credits'], 1)
+
+    def test_month_gives_unlimited_photos_and_keeps_pack_photos(self):
+        expiry = int(time.time()) + self.MONTH
+        self.give(credits=5)
+        self.pay('month', 500, is_recurring=True, is_first_recurring=True, subscription_expiration_date=expiry)
+        self.assertEqual(self.texts_sent()[0], f'⭐ Thanks! Unlimited photos until {self.day(expiry)}.')
+        self.send('/skip')
+        self.assertEqual(self.methods().count('sendPhoto'), 2)
+        self.assertEqual((self.access()['credits'], self.access()['subscribed_until']), (5, expiry))
+
+    def test_renewal_extends_the_month_without_sending_a_photo(self):
+        self.give(subscribed_until=int(time.time()) + 100)
+        expiry = int(time.time()) + self.MONTH
+        self.pay('month', 500, is_recurring=True, subscription_expiration_date=expiry)
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 789, 'text': f'⭐ Your month renewed: unlimited photos until {self.day(expiry)}.'})])
+        self.assertEqual(self.access()['subscribed_until'], expiry)
+
+    def test_expired_month_without_photos_gets_the_offer(self):
+        self.give(subscribed_until=int(time.time()) - 1, credits=0)
+        self.send('/skip')
+        self.assertEqual(self.texts_sent(), [bot.OFFER_TEXT])
+        self.assertNotIn('sendPhoto', self.methods())
+
+    def test_allowlisted_chats_play_free(self):
+        self.send('/skip', chat=123)
+        self.assertEqual(self.methods(), ['sendPhoto'])
+        self.assertNotIn('123_access', TABLE.items)
 
 
 class WebhookSecretTest(BotTestCase):
