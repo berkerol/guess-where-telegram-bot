@@ -11,6 +11,7 @@ from collections import Counter
 import boto3
 
 from botocore.client import Config
+from botocore.exceptions import ClientError
 
 import helper
 
@@ -36,6 +37,7 @@ CB_COUNTRY = 'filter_country:'
 CB_ALL_COUNTRIES = 'filter_all_countries'
 CB_COUNTRIES_DONE = 'filter_countries_done'
 COUNTRY_PAGE = 'Pick countries for years: '
+TOTALS_METADATA = 'photo-counts'
 BUTTONS_PER_ROW = 2  # labels carry photo counts, so 3 per row would get cut off on a phone
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
@@ -92,7 +94,14 @@ def get_files(chat_id, set_filter: str, before_build=None):
 
 
 def save_cache(chat_id, set_filter: str, files):
-    s3_client.put_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json', Body=json.dumps(files))
+    extra = {}
+    if set_filter == 'all':
+        # the filter menus' totals ride along as metadata, so deleting the cache deletes them too
+        totals = json.dumps(count_photos(files), separators=(',', ':'))
+        # shortcut: S3 caps metadata at 2 KB (about twice today's totals); past it the menus count from the list, so move the totals to their own file then
+        if len(TOTALS_METADATA) + len(totals) <= 2048:
+            extra['Metadata'] = {TOTALS_METADATA: totals}
+    s3_client.put_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json', Body=json.dumps(files), **extra)
 
 
 def call_telegram(method, payload):
@@ -152,23 +161,45 @@ def top_folder(file_key):
     return file_key.removeprefix(S3_BUCKET_PREFIX).split('/')[0]
 
 
-def year_labels(files):
-    # photos per top-level folder, from the 'all' photo list; loose files directly under the prefix are not folders
-    counts = Counter(top_folder(key) for key in files if '/' in key.removeprefix(S3_BUCKET_PREFIX))
-    # filters are stored space-separated, and Telegram rejects callback_data over 64 bytes
-    return {name: f'{name} ({n:,})' for name, n in sorted(counts.items()) if ' ' not in name and len((CB_TOGGLE + name).encode()) <= 64}
-
-
-def country_labels(files, years):
-    # photos per country within the years, names merged case-insensitively
-    names, counts = {}, Counter()
+def count_photos(files):
+    # {top-level folder: {country: photos}}; loose files directly under the prefix are not folders
+    counts = {}
     for key in files:
-        if top_folder(key) in years:
+        if '/' not in key.removeprefix(S3_BUCKET_PREFIX):
+            continue
+        try:
             country = folder_country(key)
+        except IndexError:  # a file directly in a year folder has no country
+            continue
+        per_country = counts.setdefault(top_folder(key), {})
+        per_country[country] = per_country.get(country, 0) + 1
+    return counts
+
+
+def photo_counts(chat_id, before_build):
+    # the totals stored on the 'all' cache spare reading its 2 MB list; a cache without them is counted from its list
+    try:
+        stored = s3_client.head_object(Bucket=S3_BUCKET, Key=f'{chat_id}_all.json')['Metadata'].get(TOTALS_METADATA)
+    except ClientError:  # no 'all' cache yet: get_files builds it
+        stored = None
+    return json.loads(stored) if stored else count_photos(get_files(chat_id, 'all', before_build)[0])
+
+
+def year_labels(counts):
+    totals = {name: sum(per_country.values()) for name, per_country in counts.items()}
+    # filters are stored space-separated, and Telegram rejects callback_data over 64 bytes
+    return {name: f'{name} ({n:,})' for name, n in sorted(totals.items()) if ' ' not in name and len((CB_TOGGLE + name).encode()) <= 64}
+
+
+def country_labels(counts, years):
+    # photos per country within the years, names merged case-insensitively
+    names, totals = {}, Counter()
+    for year in years:
+        for country, n in counts.get(year, {}).items():
             names.setdefault(country.lower(), country)
-            counts[country.lower()] += 1
+            totals[country.lower()] += n
     # filters separate countries with ',' and '|', and Telegram rejects callback_data over 64 bytes
-    return {names[c]: f'{names[c]} ({counts[c]:,})' for c in sorted(names)
+    return {names[c]: f'{names[c]} ({totals[c]:,})' for c in sorted(names)
             if not set(',|') & set(names[c]) and len((CB_COUNTRY + names[c]).encode()) <= 64}
 
 
@@ -200,7 +231,7 @@ def send_filter_menu(chat_id):
     def show_progress():
         progress['message'] = send_telegram_message(chat_id, '⏳ Counting photos…')
 
-    labels = year_labels(get_files(chat_id, 'all', show_progress)[0])
+    labels = year_labels(photo_counts(chat_id, show_progress))
     current = stored_filter(chat_id)
     years = split_filter(current)[0]
     menu = {'chat_id': chat_id, 'text': f'Current filter: {current}',
@@ -294,8 +325,8 @@ def handle_filter_callback(callback_query):
         ticked = set() if ticked == set(labels) else set(labels)
         try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(labels, ticked)})
     elif data == CB_COUNTRIES:
-        files, _ = get_files(target['chat_id'], 'all', lambda: try_call_telegram('editMessageText', {**target, 'text': '⏳ Counting photos…'}))
-        countries = country_labels(files, ticked or set(labels))
+        counts = photo_counts(target['chat_id'], lambda: try_call_telegram('editMessageText', {**target, 'text': '⏳ Counting photos…'}))
+        countries = country_labels(counts, ticked or set(labels))
         current = split_filter(stored_filter(target['chat_id']))[1]
         # the years ride along in the text, so the country screen needs no stored state
         try_call_telegram('editMessageText', {**target, 'text': COUNTRY_PAGE + years_filter(labels, ticked),

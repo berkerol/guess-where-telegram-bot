@@ -16,11 +16,15 @@ class NoSuchKey(Exception):
     pass
 
 
+class ClientError(Exception):
+    pass
+
+
 class FakeS3:
     exceptions = types.SimpleNamespace(NoSuchKey=NoSuchKey)
 
     def __init__(self):
-        self.objects, self.puts = {}, []
+        self.objects, self.puts, self.metadata = {}, [], {}
         self.photos = ['Photos/2018/Italy/Rome/1.jpg']
 
     def get_object(self, Bucket, Key):
@@ -28,9 +32,15 @@ class FakeS3:
             raise NoSuchKey()
         return {'Body': io.BytesIO(self.objects[Key]), 'LastModified': datetime(2026, 12, 25, 1, 0, tzinfo=timezone.utc)}
 
-    def put_object(self, Bucket, Key, Body):
+    def put_object(self, Bucket, Key, Body, Metadata=None):
         self.puts.append(Key)
         self.objects[Key] = Body.encode()
+        self.metadata[Key] = Metadata or {}
+
+    def head_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError()  # a HEAD of a missing key is a 404 ClientError, not NoSuchKey
+        return {'Metadata': self.metadata.get(Key, {})}
 
     def get_paginator(self, name):
         return types.SimpleNamespace(paginate=self._paginate)
@@ -70,7 +80,10 @@ _boto3.client = lambda service, *a, **k: S3 if service == 's3' else _ssm
 _boto3.resource = lambda *a, **k: types.SimpleNamespace(Table=lambda name: TABLE)
 _botocore_client = types.ModuleType('botocore.client')
 _botocore_client.Config = lambda **k: None
-sys.modules.update({'boto3': _boto3, 'botocore': types.ModuleType('botocore'), 'botocore.client': _botocore_client})
+_botocore_exceptions = types.ModuleType('botocore.exceptions')
+_botocore_exceptions.ClientError = ClientError
+sys.modules.update({'boto3': _boto3, 'botocore': types.ModuleType('botocore'), 'botocore.client': _botocore_client,
+                    'botocore.exceptions': _botocore_exceptions})
 os.environ.update(S3_BUCKET='test-bucket', S3_BUCKET_PREFIX='Photos/')
 
 import guess_where_telegram_bot_lambda_function as bot  # noqa: E402
@@ -119,7 +132,7 @@ class BotTestCase(unittest.TestCase):
         TABLE.items['123_filter'] = {'chat_id': '123_filter', 'filter': value}
 
     def cache_all(self):
-        # the filter menus count photos from this chat's 'all' cache
+        # an 'all' cache without stored totals, like one built before them: the filter menus count from its list
         S3.objects['123_all.json'] = json.dumps(S3.photos).encode()
 
 
@@ -413,6 +426,43 @@ class CountryFilterTest(BotTestCase):
                 self.assertEqual(TABLE.puts, [])
 
 
+class PhotoTotalsTest(BotTestCase):
+    STORED = {'2018': {'Italy': 5}, '2023': {'Italy': 2, 'Costa Rica': 3}}
+
+    def store_totals(self):
+        S3.objects['123_all.json'] = b'not json: the list must not be read'
+        S3.metadata['123_all.json'] = {'photo-counts': json.dumps(self.STORED)}
+
+    def test_year_screen_uses_stored_totals_without_reading_the_list(self):
+        self.store_totals()
+        self.send_text('/filter')
+        self.assertEqual(texts(self.calls[0][1]['reply_markup']), [['✅ 2018 (5)', '✅ 2023 (5)'], ['All', 'Countries ▸', 'Done']])
+
+    def test_country_screen_uses_stored_totals_without_reading_the_list(self):
+        self.store_totals()
+        self.update(callback_query={'id': 'cb1', 'data': 'filter_countries', 'message': {
+            'message_id': 77, 'chat': {'id': 123}, 'reply_markup': bot.filter_keyboard(labels('2018', '2023'), {'2023'})}})
+        self.assertEqual(texts(self.calls[1][1]['reply_markup']), [['Costa Rica (3)', 'Italy (2)'], ['All countries', 'Done']])
+
+    def test_building_the_all_cache_stores_totals(self):
+        S3.photos = ['Photos/2018/Italy/Rome/1.jpg', 'Photos/2023/2023-05-18 - 1 - Italy - Desenzano del Garda/2.jpg',
+                     'Photos/2023/2023-07-10 - 2 - Costa Rica - Tortuguero/3.jpg', 'Photos/2023/2023-07-10 - 2 - Costa Rica - Tortuguero/4.jpg']
+        self.send_text('/filter')
+        self.assertEqual(json.loads(S3.metadata['123_all.json']['photo-counts']), {'2018': {'Italy': 1}, '2023': {'Italy': 1, 'Costa Rica': 2}})
+
+    def test_totals_over_the_2_kb_metadata_limit_are_not_stored(self):
+        S3.photos = [f'Photos/2018/Country {i:03d}/City/1.jpg' for i in range(150)]
+        self.send_text('/filter')
+        self.assertEqual(S3.metadata['123_all.json'], {})
+        self.assertEqual(texts(self.calls[1][1]['reply_markup'])[0], ['✅ 2018 (150)'])  # counted from the list instead
+
+    def test_file_without_a_country_does_not_break_building_the_cache(self):
+        S3.photos = ['Photos/2018/Italy/Rome/1.jpg', 'Photos/2018/loose.jpg']
+        self.send_text('/filter')
+        self.assertEqual(json.loads(S3.metadata['123_all.json']['photo-counts']), {'2018': {'Italy': 1}})
+        self.assertEqual(texts(self.calls[1][1]['reply_markup'])[0], ['✅ 2018 (1)'])
+
+
 class WebhookSecretTest(BotTestCase):
     def assert_rejected(self, response):
         self.assertEqual(response['statusCode'], 403)
@@ -461,6 +511,13 @@ class RandomPhotoTest(BotTestCase):
         self.assertEqual(self.sent_photos(), [self.PARIS, self.ROME])
         self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
         self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': self.ROME})
+
+    def test_dropping_a_photo_from_the_all_cache_updates_its_totals(self):
+        self.cache([self.PARIS, self.ROME])
+        self.bad_photos = {self.PARIS}
+        with self.assertLogs(level='WARNING'):
+            self.send_text('/skip')
+        self.assertEqual(json.loads(S3.metadata['123_all.json']['photo-counts']), {'2018': {'Italy': 1}})
 
     def test_gives_up_after_three_rejected_photos_without_saving_an_answer(self):
         self.cache([self.PARIS, self.LYON, self.NICE, self.ROME])
