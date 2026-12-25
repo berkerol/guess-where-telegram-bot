@@ -125,7 +125,7 @@ class TypedFilterTest(BotTestCase):
         self.send_text('/filter 2018/Switzerland')
         self.assertEqual(TABLE.items['123_filter']['filter'], '2018/Switzerland')
         self.assertEqual(S3.puts, ['123_2018/Switzerland.json'])
-        self.assertEqual(self.calls, [
+        self.assertEqual(self.calls[:2], [
             ('sendMessage', {'chat_id': 123, 'text': '⏳ Setting filter to 2018/Switzerland…'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 55, 'text': 'Filter is set to 2018/Switzerland (0 photos, scanned in 19.8 s)'}),
         ])
@@ -134,12 +134,12 @@ class TypedFilterTest(BotTestCase):
         S3.objects['123_2018.json'] = b'["Photos/2018/Italy/Rome/1.jpg"]'
         self.send_text('/filter 2018')
         self.assertEqual(S3.puts, [])
-        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': 'Filter is set to 2018 (1 photo, cached on 25 Dec 2026)'})])
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': 'Filter is set to 2018 (1 photo, cached on 25 Dec 2026)'}))
 
     def test_photo_count_uses_thousands_separator(self):
         S3.photos = [f'Photos/2018/Italy/Rome/{i}.jpg' for i in range(1234)]
         self.send_text('/filter 2018')
-        self.assertEqual(self.calls[-1][1]['text'], 'Filter is set to 2018 (1,234 photos, scanned in 19.8 s)')
+        self.assertEqual(self.calls[1][1]['text'], 'Filter is set to 2018 (1,234 photos, scanned in 19.8 s)')
 
     def test_random_building_cache_sends_only_the_photo(self):  # safety net: passes before and after
         self.send_text('/random')
@@ -216,7 +216,7 @@ class FilterButtonsTest(BotTestCase):
         self.assertEqual(response['statusCode'], 200)
         self.assertEqual(TABLE.items['123_filter']['filter'], '2018 2023')
         self.assertEqual(S3.puts, ['123_2018 2023.json'])
-        self.assertEqual(self.calls, [
+        self.assertEqual(self.calls[:3], [
             ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': '⏳ Setting filter to 2018 2023…'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023 (1 photo, scanned in 19.8 s)'}),
@@ -226,7 +226,7 @@ class FilterButtonsTest(BotTestCase):
         S3.objects['123_2018 2023.json'] = b'[]'
         self.tap('filter_done', self.menu())
         self.assertEqual(S3.puts, [])
-        self.assertEqual(self.calls, [
+        self.assertEqual(self.calls[:2], [
             ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023 (0 photos, cached on 25 Dec 2026)'}),
         ])
@@ -252,7 +252,7 @@ class FilterButtonsTest(BotTestCase):
     def test_done_with_every_year_ticked_saves_all(self):
         self.tap('filter_done', self.menu(('2018', '2022', '2023')))
         self.assertEqual(TABLE.items['123_filter']['filter'], 'all')
-        self.assertEqual(self.calls[-1], ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to all (1 photo, scanned in 19.8 s)'}))
+        self.assertEqual(self.calls[-2], ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to all (1 photo, scanned in 19.8 s)'}))
 
     def test_expired_menu(self):
         for message in ({'message_id': 77, 'chat': {'id': 123}, 'date': 0}, None):
@@ -296,7 +296,7 @@ class CountryFilterTest(BotTestCase):
     def test_typed_country_filter_keeps_only_those_countries(self):
         self.send_text('/filter 2018 2023 | italy, Costa Rica')
         self.assertEqual(json.loads(S3.objects['123_2018 2023 | italy, Costa Rica.json']), [self.ROME, self.GARDA, self.TORTUGUERO])
-        self.assertEqual(self.calls[-1][1]['text'], 'Filter is set to 2018 2023 | italy, Costa Rica (3 photos, scanned in 19.8 s)')
+        self.assertEqual(self.calls[1][1]['text'], 'Filter is set to 2018 2023 | italy, Costa Rica (3 photos, scanned in 19.8 s)')
 
     def test_typed_country_filter_across_all_years(self):
         self.send_text('/filter all | Italy')
@@ -346,7 +346,7 @@ class CountryFilterTest(BotTestCase):
     def test_done_saves_years_and_countries(self):
         self.tap('filter_countries_done', self.country_menu('2023', ['Costa Rica', 'Italy'], {'Italy'}))
         self.assertEqual(TABLE.items['123_filter']['filter'], '2023 | Italy')
-        self.assertEqual(self.calls[1:], [
+        self.assertEqual(self.calls[1:3], [
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': '⏳ Setting filter to 2023 | Italy…'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2023 | Italy (1 photo, scanned in 19.8 s)'}),
         ])
@@ -471,7 +471,7 @@ class RandomPhotoTest(BotTestCase):
                      'Photos/2018/Italy/Rome/d.MOV', 'Photos/2018/Italy/Rome/e.mp4', 'Photos/2018/Italy/Rome/f.aac']
         self.send_text('/filter 2018')
         self.assertEqual(json.loads(S3.objects['123_2018.json']), S3.photos[:3])
-        self.assertEqual(self.calls[-1][1]['text'], 'Filter is set to 2018 (3 photos, scanned in 19.8 s)')
+        self.assertEqual(self.calls[1][1]['text'], 'Filter is set to 2018 (3 photos, scanned in 19.8 s)')
 
 
 class UnhandledUpdateTest(BotTestCase):
@@ -575,20 +575,20 @@ class ScoreTest(BotTestCase):
         self.send_text('rome')
         self.open_photo('paris', 'france')
         self.send_text('paris')
-        self.assertEqual([payload['text'] for _, payload in self.calls], ['✅ Correct!', '✅ Correct! 🔥 2 in a row'])
+        self.assertEqual([payload['text'] for method, payload in self.calls if method == 'sendMessage'], ['✅ Correct!', '✅ Correct! 🔥 2 in a row'])
         self.assertEqual(self.score(), {'choice': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
 
     def test_country_guess_counts_as_country(self):
         self.open_photo('rome', 'italy')
         self.send_text('italy')
-        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': '✅ Correct! City was Rome'})])
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '✅ Correct! City was Rome'}))
         self.assertEqual(self.score(), {'choice': 0, 'city': 0, 'country': 1, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
 
     def test_wrong_guess_resets_streak_but_keeps_best(self):
         self.set_score(city=3, country=0, wrong=0, skipped=0, streak=3, best_streak=5)
         self.open_photo('rome', 'italy')
         self.send_text('paris')
-        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy'})])
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy'}))
         self.assertEqual(self.score(), {'choice': 0, 'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
 
     def test_skip_counts_and_resets_streak(self):
@@ -631,8 +631,8 @@ class ChooseCountryTest(BotTestCase):
         return self.update(callback_query={'id': 'cb1', 'data': data, 'message': {'message_id': 77, 'chat': {'id': 123}}})
 
     def last_edit(self):
-        method, payload = self.calls[-1]
-        self.assertEqual((method, payload['chat_id'], payload['message_id']), ('editMessageText', 123, 77))
+        payload = [payload for method, payload in self.calls if method == 'editMessageText'][-1]
+        self.assertEqual((payload['chat_id'], payload['message_id']), (123, 77))
         return payload
 
     def shown(self):
@@ -687,7 +687,7 @@ class ChooseCountryTest(BotTestCase):
         self.open_photo(choices=['France', 'Italy'])
         self.tap('choice:1')
         self.assertEqual(self.last_edit(), {'chat_id': 123, 'message_id': 77, 'text': '✅ Correct! City was Rome 🔥 3 in a row'})
-        self.assertNotIn('123', TABLE.items)
+        self.assertNotIn('choices', TABLE.items['123'])  # a fresh photo replaced the answered one
         self.assertEqual((TABLE.items['123_score']['choice'], TABLE.items['123_score']['streak']), (1, 3))
 
     def test_wrong_choice_counts_as_wrong(self):
@@ -695,7 +695,7 @@ class ChooseCountryTest(BotTestCase):
         self.open_photo(choices=['France', 'Italy'])
         self.tap('choice:0')
         self.assertEqual(self.last_edit()['text'], '❌ Wrong! The correct location was: Rome in Italy')
-        self.assertNotIn('123', TABLE.items)
+        self.assertNotIn('choices', TABLE.items['123'])  # a fresh photo replaced the answered one
         self.assertEqual((TABLE.items['123_score']['wrong'], TABLE.items['123_score']['streak']), (1, 0))
 
     def test_buttons_from_an_earlier_photo_are_not_graded(self):
@@ -711,6 +711,71 @@ class ChooseCountryTest(BotTestCase):
     def test_choice_without_open_photo(self):
         self.tap('choice:0')
         self.assertEqual(self.last_edit()['text'], 'No photo has been sent yet. Use /random first!')
+
+
+class AutoNextTest(BotTestCase):
+    ROME = 'Photos/2018/Italy/Rome/1.jpg'  # the only photo in the fake bucket
+
+    def setUp(self):
+        super().setUp()
+        self.set_stored_filter('all')
+
+    def methods(self):
+        return [method for method, _ in self.calls]
+
+    def tap(self, data, message):
+        return self.update(callback_query={'id': 'cb1', 'data': data, 'message': message})
+
+    def test_typed_answer_sends_next_photo(self):
+        for guess in ('paris', 'france', 'nowhere'):
+            with self.subTest(guess=guess):
+                self.setUp()
+                TABLE.items['123'] = {'chat_id': '123', 'city': 'paris', 'country': 'france'}
+                self.send_text(guess)
+                self.assertEqual(self.methods(), ['sendMessage', 'sendPhoto'])
+                self.assertEqual(TABLE.items['123']['key'], self.ROME)
+
+    def test_guess_without_open_photo_sends_no_photo(self):
+        self.send_text('paris')
+        self.assertEqual(self.methods(), ['sendMessage'])
+
+    def test_choice_answer_sends_next_photo(self):
+        for picked in ('choice:0', 'choice:1'):
+            with self.subTest(picked=picked):
+                self.setUp()
+                TABLE.items['123'] = {'chat_id': '123', 'city': 'paris', 'country': 'france', 'choices': ['France', 'Italy']}
+                self.tap(picked, {'message_id': 77, 'chat': {'id': 123}})
+                self.assertEqual(self.methods(), ['answerCallbackQuery', 'editMessageText', 'sendPhoto'])
+                self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': self.ROME})
+
+    def test_expired_choice_sends_no_photo(self):
+        TABLE.items['123'] = {'chat_id': '123', 'city': 'paris', 'country': 'france'}
+        self.tap('choice:0', {'message_id': 77, 'chat': {'id': 123}})
+        self.assertEqual(self.methods(), ['answerCallbackQuery', 'editMessageText'])
+
+    def test_typed_filter_sends_first_photo_from_it(self):
+        TABLE.items['123'] = {'chat_id': '123', 'city': 'paris', 'country': 'france'}
+        self.send_text('/filter 2018')
+        self.assertEqual(self.methods(), ['sendMessage', 'editMessageText', 'sendPhoto'])
+        self.assertEqual(TABLE.items['123']['key'], self.ROME)
+        self.assertNotIn('123_score', TABLE.items)  # replacing the photo after a filter change is not a skip
+
+    def test_filter_buttons_send_first_photo(self):
+        S3.top_level = ['2018']
+        year_menu = {'message_id': 77, 'chat': {'id': 123}, 'reply_markup': bot.filter_keyboard(['2018'], {'2018'})}
+        country_menu = {'message_id': 77, 'chat': {'id': 123}, 'text': 'Pick countries for years: 2018',
+                        'reply_markup': bot.country_keyboard(['France', 'Italy'], {'Italy'})}
+        for data, message, expected in (('filter_done', year_menu, 'all'), ('filter_countries_done', country_menu, '2018 | Italy')):
+            with self.subTest(data=data):
+                self.setUp()
+                self.tap(data, message)
+                self.assertEqual(TABLE.items['123_filter']['filter'], expected)
+                self.assertEqual(self.methods()[-1], 'sendPhoto')
+                self.assertEqual(TABLE.items['123']['key'], self.ROME)
+
+    def test_filter_without_photos_says_so(self):
+        self.send_text('/filter 2030')
+        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter 2030. Change it with /filter.'}))
 
 
 if __name__ == '__main__':
