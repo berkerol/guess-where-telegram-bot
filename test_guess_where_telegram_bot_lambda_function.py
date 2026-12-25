@@ -362,5 +362,68 @@ class UnhandledUpdateTest(BotTestCase):
                 self.assertIn('123', TABLE.items)  # the open question is not used up
 
 
+class HintAndSkipTest(BotTestCase):
+    NO_PHOTO = 'No photo has been sent yet. Use /random first!'
+
+    def open_photo(self, city, country):
+        TABLE.items['123'] = {'chat_id': '123', 'city': city, 'country': country}
+
+    def tap(self, data):
+        return self.update(callback_query={'id': 'cb1', 'data': data,
+                                           'message': {'message_id': 77, 'chat': {'id': 123}, 'reply_markup': {'inline_keyboard': []}}})
+
+    def test_hint_shows_buttons_for_open_photo(self):
+        self.open_photo('saarbrücken', 'saarland')
+        self.send_text('/hint')
+        [(method, payload)] = self.calls
+        self.assertEqual((method, payload['text']), ('sendMessage', 'Which hint?'))
+        self.assertEqual(payload['reply_markup'], {'inline_keyboard': [[
+            {'text': 'City', 'callback_data': 'hint_city'},
+            {'text': 'Country', 'callback_data': 'hint_country'},
+            {'text': 'Both', 'callback_data': 'hint_both'}]]})
+
+    def test_hint_without_open_photo(self):
+        self.send_text('/hint')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.NO_PHOTO})])
+
+    def test_hint_buttons_show_masked_names(self):
+        for data, expected in (('hint_city', 'City: S _ _ _ _ _ _ _ _ _ _'),
+                               ('hint_country', 'Country: S _ _ _ _ _ _ _'),
+                               ('hint_both', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _')):
+            with self.subTest(data=data):
+                self.setUp()
+                self.open_photo('saarbrücken', 'saarland')
+                self.assertEqual(self.tap(data)['statusCode'], 200)
+                self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1'}),
+                                              ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': expected})])
+                self.assertIn('123', TABLE.items)  # a hint doesn't close the question
+
+    def test_hint_keeps_word_breaks_and_punctuation(self):
+        for city, expected in (('rothenburg ob der tauber', 'City: R _ _ _ _ _ _ _ _ _  O _  D _ _  T _ _ _ _ _'),
+                               ('baden-baden', 'City: B _ _ _ _ - _ _ _ _ _')):
+            with self.subTest(city=city):
+                self.setUp()
+                self.open_photo(city, 'germany')
+                self.tap('hint_city')
+                self.assertEqual(self.calls[-1][1]['text'], expected)
+
+    def test_hint_tap_after_question_closed(self):
+        self.tap('hint_city')
+        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1'}),
+                                      ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': self.NO_PHOTO})])
+
+    def test_skip_reveals_answer_and_sends_next_photo(self):
+        self.open_photo('paris', 'france')
+        self.set_stored_filter('all')
+        self.send_text('/skip')
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '⏭️ Skipped. It was Paris in France'}))
+        self.assertEqual([method for method, _ in self.calls[1:]], ['sendPhoto'])
+        self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy'})
+
+    def test_skip_without_open_photo(self):
+        self.send_text('/skip')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.NO_PHOTO})])
+
+
 if __name__ == '__main__':
     unittest.main()
