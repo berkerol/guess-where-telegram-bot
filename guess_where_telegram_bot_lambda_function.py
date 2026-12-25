@@ -39,7 +39,7 @@ BUTTONS_PER_ROW = 3
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
-NO_PHOTO_TEXT = 'No photo has been sent yet. Use /random first!'
+NO_PHOTO_TEXT = 'No photo is open. Send /skip to get one!'
 SCORE_FIELDS = ('city', 'country', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
 CB_CHOOSE = 'hint_choose'
 CB_CHOICE = 'choice:'
@@ -235,7 +235,7 @@ def send_random_photo(chat_id, set_filter: str):
     if not files:
         send_telegram_message(chat_id, f"No photos match the filter {set_filter or 'all'}. Change it with /filter.")
     elif not sent:
-        send_telegram_message(chat_id, "Couldn't send a photo, try /random again")
+        send_telegram_message(chat_id, "Couldn't send a photo, try /skip again")
 
 
 def answer_callback(callback_query, text=None):
@@ -432,14 +432,13 @@ def handle_callback(callback_query):
 
 
 def skip_photo(chat_id):
+    # with no photo open (a new chat, or after a failed send) it just sends one
     photo = open_photo(chat_id)
-    if not photo:
-        send_telegram_message(chat_id, NO_PHOTO_TEXT)
-        return
-    table.delete_item(Key={'chat_id': str(chat_id)})
-    record_result(chat_id, 'skipped')
-    send_telegram_message(chat_id, f"⏭️ Skipped. It was {photo['city'].title()} in {photo['country'].title()}")
-    send_random_photo(chat_id, current_filter(chat_id))
+    if photo:
+        table.delete_item(Key={'chat_id': str(chat_id)})
+        record_result(chat_id, 'skipped')
+        send_telegram_message(chat_id, f"⏭️ Skipped. It was {photo['city'].title()} in {photo['country'].title()}")
+    send_random(chat_id)
 
 
 def get_score(chat_id):
@@ -513,7 +512,8 @@ def send_random(chat_id):
     send_random_photo(chat_id, current_filter(chat_id))
 
 
-COMMANDS = {'/random': send_random, '/hint': send_hint_menu, '/skip': skip_photo, '/score': send_score}
+# /start is what Telegram's Start button sends in a new chat
+COMMANDS = {'/start': skip_photo, '/skip': skip_photo, '/hint': send_hint_menu, '/score': send_score}
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
