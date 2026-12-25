@@ -79,7 +79,7 @@ It is using the following AWS services.
 * **Lambda** to run the Python script
 * **DynamoDB** to store each chat's current photo, filter, score and payments
 * **S3** to store the photos, and a cached list of photos per filter in `cache/{filter}.json` (the `all` list also carries the photo totals for the filter menus)
-* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN` and `ALLOWED_CHAT_IDS`
+* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN`, `ALLOWED_CHAT_IDS` and `OWNER_CHAT_ID`
 * **CloudWatch** to store the logs
 
 ### Prerequisites
@@ -105,6 +105,12 @@ aws lambda update-function-configuration --region eu-central-1 --function-name g
 ```
 
 While the parameter is missing or still holds Terraform's `placeholder` value, nobody can play for free.
+
+The bot tells the owner about every payment and renewal (amount, product, payer and charge id) when `OWNER_CHAT_ID` holds the owner's chat id. It is read once when the function starts, like the allowlist:
+
+```sh
+aws ssm put-parameter --region eu-central-1 --name /guess-where-telegram-bot/OWNER_CHAT_ID --type String --overwrite --value "111111111"
+```
 
 Payments are stored per chat in the DynamoDB item `{chat_id}_access`: `credits` (pack photos left), `subscribed_until` (Unix time) and `payments`, which keeps each payment's `charge_id`. To refund a payment, then adjust or delete that item (and for a month, also stop its renewal):
 
