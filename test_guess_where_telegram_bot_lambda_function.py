@@ -301,7 +301,7 @@ class RandomPhotoTest(BotTestCase):
             self.assertEqual(self.send_text('/random')['statusCode'], 200)
         self.assertEqual(self.sent_photos(), [self.PARIS, self.ROME])
         self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
-        self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy'})
+        self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': self.ROME})
 
     def test_gives_up_after_three_rejected_photos_without_saving_an_answer(self):
         self.cache([self.PARIS, self.LYON, self.NICE, self.ROME])
@@ -381,7 +381,8 @@ class HintAndSkipTest(BotTestCase):
         self.assertEqual(payload['reply_markup'], {'inline_keyboard': [[
             {'text': 'City', 'callback_data': 'hint_city'},
             {'text': 'Country', 'callback_data': 'hint_country'},
-            {'text': 'Both', 'callback_data': 'hint_both'}]]})
+            {'text': 'Both', 'callback_data': 'hint_both'}],
+            [{'text': 'Choose Country', 'callback_data': 'hint_choose'}]]})
 
     def test_hint_without_open_photo(self):
         self.send_text('/hint')
@@ -419,7 +420,7 @@ class HintAndSkipTest(BotTestCase):
         self.send_text('/skip')
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '⏭️ Skipped. It was Paris in France'}))
         self.assertEqual([method for method, _ in self.calls[1:]], ['sendPhoto'])
-        self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy'})
+        self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': 'Photos/2018/Italy/Rome/1.jpg'})
 
     def test_skip_without_open_photo(self):
         self.send_text('/skip')
@@ -442,38 +443,141 @@ class ScoreTest(BotTestCase):
         self.open_photo('paris', 'france')
         self.send_text('paris')
         self.assertEqual([payload['text'] for _, payload in self.calls], ['✅ Correct!', '✅ Correct! 🔥 2 in a row'])
-        self.assertEqual(self.score(), {'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
+        self.assertEqual(self.score(), {'choice': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
 
     def test_country_guess_counts_as_country(self):
         self.open_photo('rome', 'italy')
         self.send_text('italy')
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': '✅ Correct! City was Rome'})])
-        self.assertEqual(self.score(), {'city': 0, 'country': 1, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
+        self.assertEqual(self.score(), {'choice': 0, 'city': 0, 'country': 1, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
 
     def test_wrong_guess_resets_streak_but_keeps_best(self):
         self.set_score(city=3, country=0, wrong=0, skipped=0, streak=3, best_streak=5)
         self.open_photo('rome', 'italy')
         self.send_text('paris')
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy'})])
-        self.assertEqual(self.score(), {'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
+        self.assertEqual(self.score(), {'choice': 0, 'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
 
     def test_skip_counts_and_resets_streak(self):
         self.set_score(city=2, country=0, wrong=0, skipped=0, streak=2, best_streak=2)
         self.set_stored_filter('all')
         self.open_photo('paris', 'france')
         self.send_text('/skip')
-        self.assertEqual(self.score(), {'city': 2, 'country': 0, 'wrong': 0, 'skipped': 1, 'streak': 0, 'best_streak': 2})
+        self.assertEqual(self.score(), {'choice': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 1, 'streak': 0, 'best_streak': 2})
 
     def test_score_command_shows_totals(self):
         # real DynamoDB returns numbers as Decimal
-        self.set_score(city=Decimal(31), country=Decimal(11), wrong=Decimal(18), skipped=Decimal(5), streak=Decimal(4), best_streak=Decimal(12))
+        self.set_score(city=Decimal(31), country=Decimal(11), choice=Decimal(5), wrong=Decimal(18), skipped=Decimal(5), streak=Decimal(4), best_streak=Decimal(12))
         self.send_text('/score')
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text':
-                                       '✅ 42 correct (31 city, 11 country)\n❌ 18 wrong · ⏭️ 5 skipped\n🔥 Streak: 4 (best 12)'})])
+                                       '✅ 47 correct (31 city, 11 country, 5 by choice)\n❌ 18 wrong · ⏭️ 5 skipped\n🔥 Streak: 4 (best 12)'})])
 
     def test_score_starts_at_zero(self):
         self.send_text('/score')
-        self.assertEqual(self.calls[0][1]['text'], '✅ 0 correct (0 city, 0 country)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)')
+        self.assertEqual(self.calls[0][1]['text'], '✅ 0 correct (0 city, 0 country, 0 by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)')
+
+
+class ChooseCountryTest(BotTestCase):
+    ROME = 'Photos/2018/Italy/Rome/1.jpg'
+    EARLIER = 'These options were for an earlier photo. Send /hint again.'
+
+    def setUp(self):
+        super().setUp()
+        self.set_stored_filter('all')
+        first = mock.patch('random.sample', side_effect=lambda seq, k: list(seq)[:k])  # deterministic: first k in name order
+        first.start()
+        self.addCleanup(first.stop)
+
+    def cache(self, *folders):
+        S3.objects['123_all.json'] = json.dumps([f'Photos/{folder}/1.jpg' for folder in folders]).encode()
+
+    def open_photo(self, key=ROME, city='rome', country='italy', **extra):
+        TABLE.items['123'] = {'chat_id': '123', 'city': city, 'country': country, 'key': key, **extra}
+
+    def tap(self, data):
+        return self.update(callback_query={'id': 'cb1', 'data': data, 'message': {'message_id': 77, 'chat': {'id': 123}}})
+
+    def last_edit(self):
+        method, payload = self.calls[-1]
+        self.assertEqual((method, payload['chat_id'], payload['message_id']), ('editMessageText', 123, 77))
+        return payload
+
+    def shown(self):
+        keyboard = self.last_edit()['reply_markup']['inline_keyboard']
+        self.assertTrue(all(len(row) <= 2 for row in keyboard))
+        buttons = [b for row in keyboard for b in row]
+        self.assertEqual([b['callback_data'] for b in buttons], [f'choice:{i}' for i in range(len(buttons))])
+        return [b['text'] for b in buttons]
+
+    def test_offers_photo_country_and_others_from_the_same_year_first(self):
+        # other years' countries sort first, so ignoring the year would pick them
+        self.cache('2018/Italy/Rome', '2018/France/Paris', '2018/Austria/Wien', '2018/Belgium/Bruges', '2022/Albania/Tirana', '2022/Andorra/Canillo')
+        self.open_photo()
+        self.assertEqual(self.tap('hint_choose')['statusCode'], 200)
+        self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
+        self.assertEqual(self.last_edit()['text'], 'Which country?')
+        self.assertEqual(set(self.shown()), {'Italy', 'France', 'Austria', 'Belgium'})
+        self.assertEqual(TABLE.items['123']['choices'], self.shown())
+
+    def test_fills_up_from_other_years_and_keeps_folder_spelling(self):
+        self.cache('2018/Italy/Rome', '2018/France/Paris', '2022/Spain/Madrid', '2022/NRW/Köln')
+        self.open_photo()
+        self.tap('hint_choose')
+        self.assertEqual(set(self.shown()), {'Italy', 'France', 'Spain', 'NRW'})
+
+    def test_open_question_from_before_this_change_draws_from_whole_filter(self):
+        self.cache('2018/Italy/Rome', '2022/Spain/Madrid')
+        TABLE.items['123'] = {'chat_id': '123', 'city': 'rome', 'country': 'italy'}
+        self.tap('hint_choose')
+        self.assertEqual(set(self.shown()), {'Italy', 'Spain'})
+
+    def test_tapping_again_shows_the_same_choices(self):
+        self.open_photo(choices=['France', 'Italy'])
+        self.tap('hint_choose')
+        self.assertEqual(self.shown(), ['France', 'Italy'])
+        self.assertEqual(S3.puts, [])
+
+    def test_filter_with_one_country_has_nothing_to_choose(self):
+        self.cache('2018/Switzerland/Zürich', '2018/Switzerland/Basel')
+        self.open_photo('Photos/2018/Switzerland/Zürich/1.jpg', 'zürich', 'switzerland')
+        self.tap('hint_choose')
+        self.assertEqual(self.last_edit(), {'chat_id': 123, 'message_id': 77,
+                                            'text': "Your filter has only one country, so there's nothing to choose from."})
+        self.assertNotIn('choices', TABLE.items['123'])
+
+    def test_choose_without_open_photo(self):
+        self.tap('hint_choose')
+        self.assertEqual(self.last_edit()['text'], 'No photo has been sent yet. Use /random first!')
+
+    def test_correct_choice_counts_as_choice_and_grows_streak(self):
+        TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 2, 'city': 2}
+        self.open_photo(choices=['France', 'Italy'])
+        self.tap('choice:1')
+        self.assertEqual(self.last_edit(), {'chat_id': 123, 'message_id': 77, 'text': '✅ Correct! City was Rome 🔥 3 in a row'})
+        self.assertNotIn('123', TABLE.items)
+        self.assertEqual((TABLE.items['123_score']['choice'], TABLE.items['123_score']['streak']), (1, 3))
+
+    def test_wrong_choice_counts_as_wrong(self):
+        TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 2, 'city': 2}
+        self.open_photo(choices=['France', 'Italy'])
+        self.tap('choice:0')
+        self.assertEqual(self.last_edit()['text'], '❌ Wrong! The correct location was: Rome in Italy')
+        self.assertNotIn('123', TABLE.items)
+        self.assertEqual((TABLE.items['123_score']['wrong'], TABLE.items['123_score']['streak']), (1, 0))
+
+    def test_buttons_from_an_earlier_photo_are_not_graded(self):
+        for photo, data in (({}, 'choice:0'), ({'choices': ['France', 'Italy']}, 'choice:2'), ({'choices': ['France', 'Italy']}, 'choice:x')):
+            with self.subTest(photo=photo, data=data):
+                self.setUp()
+                self.open_photo(**photo)
+                self.tap(data)
+                self.assertEqual(self.last_edit()['text'], self.EARLIER)
+                self.assertIn('123', TABLE.items)
+                self.assertNotIn('123_score', TABLE.items)
+
+    def test_choice_without_open_photo(self):
+        self.tap('choice:0')
+        self.assertEqual(self.last_edit()['text'], 'No photo has been sent yet. Use /random first!')
 
 
 if __name__ == '__main__':
