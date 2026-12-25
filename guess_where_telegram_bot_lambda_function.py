@@ -34,6 +34,11 @@ BUTTONS_PER_ROW = 3
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
+NO_PHOTO_TEXT = 'No photo has been sent yet. Use /random first!'
+HINT_PARTS = {'hint_city': ('city',), 'hint_country': ('country',), 'hint_both': ('city', 'country')}
+HINT_KEYBOARD = {'inline_keyboard': [[{'text': 'City', 'callback_data': 'hint_city'},
+                                      {'text': 'Country', 'callback_data': 'hint_country'},
+                                      {'text': 'Both', 'callback_data': 'hint_both'}]]}
 
 
 def get_files(chat_id, set_filter: str, before_build=None):
@@ -207,12 +212,56 @@ def handle_filter_callback(callback_query):
         try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter} ({summary})'})
 
 
+def current_filter(chat_id):
+    item = table.get_item(Key={'chat_id': f'{chat_id}_filter'}).get('Item')
+    if item:
+        return item['filter']
+    table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': 'all'})
+    return 'all'
+
+
+def open_photo(chat_id):
+    return table.get_item(Key={'chat_id': str(chat_id)}).get('Item')
+
+
+def mask(name):
+    # first letter of each word and a blank per other letter; word breaks and punctuation (Baden-Baden) stay visible
+    return '  '.join(' '.join(ch if i == 0 or not ch.isalpha() else '_' for i, ch in enumerate(word)) for word in name.title().split())
+
+
+def send_hint_menu(chat_id):
+    if open_photo(chat_id):
+        call_telegram('sendMessage', {'chat_id': chat_id, 'text': 'Which hint?', 'reply_markup': HINT_KEYBOARD})
+    else:
+        send_telegram_message(chat_id, NO_PHOTO_TEXT)
+
+
+def handle_hint_callback(callback_query):
+    answer_callback(callback_query)
+    message = callback_query.get('message')
+    if not message:
+        return
+    photo = open_photo(message['chat']['id'])
+    text = '\n'.join(f'{part.title()}: {mask(photo[part])}' for part in HINT_PARTS[callback_query['data']]) if photo else NO_PHOTO_TEXT
+    try_call_telegram('editMessageText', {'chat_id': message['chat']['id'], 'message_id': message['message_id'], 'text': text})
+
+
+def skip_photo(chat_id):
+    photo = open_photo(chat_id)
+    if not photo:
+        send_telegram_message(chat_id, NO_PHOTO_TEXT)
+        return
+    table.delete_item(Key={'chat_id': str(chat_id)})
+    send_telegram_message(chat_id, f"⏭️ Skipped. It was {photo['city'].title()} in {photo['country'].title()}")
+    send_random_photo(chat_id, current_filter(chat_id))
+
+
 def check_location_guess(chat_id, text):
     user_guess = text.lower().strip()
     correct_location = table.get_item(Key={'chat_id': str(chat_id)})
 
     if 'Item' not in correct_location:
-        send_telegram_message(chat_id, 'No photo has been sent yet. Use /random first!')
+        send_telegram_message(chat_id, NO_PHOTO_TEXT)
         return
 
     table.delete_item(Key={'chat_id': str(chat_id)})
@@ -245,19 +294,20 @@ def lambda_handler(event, context):  # pylint: disable=W0613
     chat_id = message.get('chat', {}).get('id', '')
     text = message.get('text', '')
     if 'callback_query' in body:
-        handle_filter_callback(body['callback_query'])
+        if body['callback_query'].get('data') in HINT_PARTS:
+            handle_hint_callback(body['callback_query'])
+        else:
+            handle_filter_callback(body['callback_query'])
     elif chat_id == '' or text == '':
         # edited messages, status updates, other media: still answered with 200, or Telegram keeps resending them
         if chat_id != '' and any(key in message for key in GUESS_LIKE_MEDIA):
             send_telegram_message(chat_id, 'Send your guess as text')
     elif text == '/random':
-        set_filter = table.get_item(Key={'chat_id': f'{chat_id}_filter'})
-        if 'Item' in set_filter:
-            set_filter = set_filter['Item']['filter']
-        else:
-            set_filter = 'all'
-            table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
-        send_random_photo(chat_id, set_filter)
+        send_random_photo(chat_id, current_filter(chat_id))
+    elif text == '/hint':
+        send_hint_menu(chat_id)
+    elif text == '/skip':
+        skip_photo(chat_id)
     elif text.strip() == '/filter':
         send_filter_menu(chat_id)
     elif text.startswith('/filter'):
