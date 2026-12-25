@@ -36,14 +36,16 @@ Chats on the allowlist play for free. Other chats can pay with Telegram Stars: â
 
 ### Scripts
 
-Made with [python-telegram-bot](https://python-telegram-bot.org/). Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
+Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
 
 There are 2 scripts that use the Telegram API in 2 different ways.
 
-* `guess_where_telegram_bot.py`: This is using the polling method (fetching new messages from Telegram API periodically) with python-telegram-bot library (`getUpdates`). It needs to be run on a server (e.g. AWS EC2).
+* `guess_where_telegram_bot.py` (old and unmaintained): This is using the polling method (fetching new messages from Telegram API periodically) with python-telegram-bot library (`getUpdates`). It needs to be run on a server (e.g. AWS EC2).
 * `guess_where_telegram_bot_lambda_function.py`: This is used as a webhook that will be called by Telegram to receive new messages. It needs to be run as a function (e.g. AWS Lambda).
 
 ## Polling (`guess_where_telegram_bot.py`)
+
+> This script is old and unmaintained. It has none of the newer features (filter buttons, hints, scores, payments, allowlist) and shares one photo list across all chats. The webhook below is what runs. It is made with [python-telegram-bot](https://python-telegram-bot.org/).
 
 ### Installation & Usage
 
@@ -70,31 +72,14 @@ Following environment variables have to be set.
 It is using the following AWS services.
 
 * **Lambda** to run the Python script
-* **DynamoDB** to store the last location and current filter
-* **S3** to store the current set of paths of photos in a JSON file
+* **DynamoDB** to store each chat's current photo, filter, score and payments
+* **S3** to store the photos, and a cached list of photos per filter in `cache/{filter}.json` (the `all` list also carries the photo totals for the filter menus)
 * **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN` and `ALLOWED_CHAT_IDS`
 * **CloudWatch** to store the logs
 
 ### Prerequisites
 
-AWS services need to be set as following.
-
-* **Lambda** function
-  * Name: `guess-where-telegram-bot`
-  * Runtime: `Python 3.12`
-  * Architecture: `arm64`
-  * Layers: `AWS-Parameters-and-Secrets-Lambda-Extension-Arm64`
-  * Execution role that has access to DynamoDB, S3, Systems Manager Parameter Store, CloudWatch
-  * Function URL: enabled
-  * Environment variables: `S3_BUCKET`, `S3_BUCKET_PREFIX`, `PARAMETERS_SECRETS_EXTENSION_LOG_LEVEL`
-* **DynamoDB** table
-  * Name: `guess-where-telegram-bot`
-  * Partition key: `chat_id` (string)
-* **S3** bucket
-  * Name: same as `S3_BUCKET` variable
-* **Systems Manager Parameter Store** parameters
-  * Names: `/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN`, `/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN`
-  * Type: `SecureString`
+AWS services need to be set up with Terraform using `main.tf`.
 
 Telegram webhook needs to be set with a secret token, so the function only accepts requests that come from Telegram (all others get `403`). Set a random secret, then register the webhook with it (nothing secret is printed):
 
@@ -126,7 +111,7 @@ curl -s "https://api.telegram.org/bot$TOKEN/editUserStarSubscription" --form-str
 
 ## Photo Structure
 
-Photos can only be read if they are structured in a specific way.
+Photos can only be read if they are structured in a specific way. Only `.jpg`, `.jpeg` and `.png` files count as photos; videos and other files are skipped.
 
 ### Directories by city as last directory
 
