@@ -31,6 +31,8 @@ CB_TOGGLE = 'filter_toggle:'
 CB_ALL = 'filter_all'
 CB_DONE = 'filter_done'
 BUTTONS_PER_ROW = 3
+PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
+MAX_PHOTO_ATTEMPTS = 3
 
 
 def get_files(chat_id, set_filter: str, before_build=None):
@@ -49,9 +51,13 @@ def get_files(chat_id, set_filter: str, before_build=None):
             if prefix == 'all':
                 prefix = ''
             for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=S3_BUCKET_PREFIX + prefix):
-                files.extend([obj['Key'] for obj in page.get('Contents', [])])
-        s3_client.put_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json', Body=json.dumps(files))
+                files.extend([obj['Key'] for obj in page.get('Contents', []) if obj['Key'].lower().endswith(PHOTO_EXTENSIONS)])
+        save_cache(chat_id, set_filter, files)
     return files, cached_at
+
+
+def save_cache(chat_id, set_filter: str, files):
+    s3_client.put_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json', Body=json.dumps(files))
 
 
 def call_telegram(method, payload):
@@ -132,7 +138,7 @@ def send_filter_menu(chat_id):
     })
 
 
-def send_random_photo(chat_id, file_key):
+def send_photo(chat_id, file_key):
     city, country = helper.extract_city_and_country(file_key, S3_BUCKET_PREFIX)
     file_url = s3_client.generate_presigned_url('get_object', Params={'Bucket': S3_BUCKET, 'Key': file_key})
     logger.info(file_key)
@@ -140,8 +146,34 @@ def send_random_photo(chat_id, file_key):
     logger.info(country)
     logger.info(file_url)
 
+    try:
+        send_telegram_photo(chat_id, file_url)
+    except urllib.error.HTTPError as error:
+        if error.code != 400:
+            raise
+        # deleted from S3 since the cache was built, not an image, or over Telegram's 5 MB limit for photos sent by URL
+        logger.warning('Telegram rejected %s: %s', file_key, error)
+        return False
+    # saved only after sending, so a guess is never graded against a photo that never arrived
     table.put_item(Item={'chat_id': str(chat_id), 'city': city.lower(), 'country': country.lower()})
-    send_telegram_photo(chat_id, file_url)
+    return True
+
+
+def send_random_photo(chat_id, set_filter: str):
+    files, _ = get_files(chat_id, set_filter)
+    total = len(files)
+    sent = False
+    while files and not sent and total - len(files) < MAX_PHOTO_ATTEMPTS:
+        file_key = random.choice(files)
+        sent = send_photo(chat_id, file_key)
+        if not sent:
+            files.remove(file_key)
+    if len(files) < total:
+        save_cache(chat_id, set_filter, files)
+    if not files:
+        send_telegram_message(chat_id, f"No photos match the filter {set_filter or 'all'}. Change it with /filter.")
+    elif not sent:
+        send_telegram_message(chat_id, "Couldn't send a photo, try /random again")
 
 
 def answer_callback(callback_query, text=None):
@@ -224,7 +256,7 @@ def lambda_handler(event, context):  # pylint: disable=W0613
         else:
             set_filter = 'all'
             table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
-        send_random_photo(chat_id, random.choice(get_files(chat_id, set_filter)[0]))
+        send_random_photo(chat_id, set_filter)
     elif text.strip() == '/filter':
         send_filter_menu(chat_id)
     elif text.startswith('/filter'):
