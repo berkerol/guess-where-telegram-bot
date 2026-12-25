@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import random
+import urllib.error
 import urllib.request
 
 import boto3
@@ -50,6 +51,14 @@ def get_files(chat_id, set_filter: str, before_build=None):
 def call_telegram(method, payload):
     with urllib.request.urlopen(urllib.request.Request(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})) as response:
         return json.loads(response.read())['result']
+
+
+def try_call_telegram(method, payload):
+    try:
+        call_telegram(method, payload)
+    except urllib.error.HTTPError as error:
+        # e.g. a double tap or a webhook retry: "message is not modified", "query is too old"
+        logger.warning('Telegram %s failed: %s', method, error)
 
 
 def send_telegram_message(chat_id, text):
@@ -124,6 +133,36 @@ def send_random_photo(chat_id, file_key):
     send_telegram_photo(chat_id, file_url)
 
 
+def answer_callback(callback_query, text=None):
+    payload = {'callback_query_id': callback_query['id']}
+    if text:
+        payload['text'] = text
+    try_call_telegram('answerCallbackQuery', payload)
+
+
+def handle_filter_callback(callback_query):
+    message = callback_query.get('message')
+    if not message or 'reply_markup' not in message:
+        answer_callback(callback_query, 'Menu expired, send /filter again')
+        return
+    buttons = [b for row in message['reply_markup']['inline_keyboard'] for b in row if b.get('callback_data', '').startswith(CB_TOGGLE)]
+    dirs = [b['callback_data'].removeprefix(CB_TOGGLE) for b in buttons]
+    ticked = {d for d, b in zip(dirs, buttons) if b['text'].startswith(TICK)}
+    data = callback_query.get('data', '')
+    if data == CB_DONE and not ticked:
+        answer_callback(callback_query, 'Tick at least one year, or press All')
+        return
+    answer_callback(callback_query)
+    target = {'chat_id': message['chat']['id'], 'message_id': message['message_id']}
+    if data.startswith(CB_TOGGLE):
+        ticked ^= {data.removeprefix(CB_TOGGLE)}
+        try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(dirs, ticked)})
+    elif data in (CB_DONE, CB_ALL):
+        new_filter = 'all' if data == CB_ALL else ' '.join(d for d in dirs if d in ticked)
+        save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
+        try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter}'})
+
+
 def check_location_guess(chat_id, text):
     user_guess = text.lower().strip()
     correct_location = table.get_item(Key={'chat_id': str(chat_id)})
@@ -144,14 +183,17 @@ def check_location_guess(chat_id, text):
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
-    chat_id = json.loads(event.get('body', '{}')).get('message', {}).get('chat', {}).get('id', '')
-    text = json.loads(event.get('body', '{}')).get('message', {}).get('text', '')
-    if chat_id == '' or text == '':
+    body = json.loads(event.get('body', '{}'))
+    chat_id = body.get('message', {}).get('chat', {}).get('id', '')
+    text = body.get('message', {}).get('text', '')
+    if 'callback_query' not in body and (chat_id == '' or text == ''):
         return {
             'statusCode': 400,
             'body': json.dumps('body.message.chat.id or body.message.text is missing!')
         }
-    if text == '/random':
+    if 'callback_query' in body:
+        handle_filter_callback(body['callback_query'])
+    elif text == '/random':
         set_filter = table.get_item(Key={'chat_id': f'{chat_id}_filter'})
         if 'Item' in set_filter:
             set_filter = set_filter['Item']['filter']

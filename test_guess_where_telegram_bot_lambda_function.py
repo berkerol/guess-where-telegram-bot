@@ -168,5 +168,72 @@ class FilterMenuTest(BotTestCase):
         self.assertEqual(texts(self.calls[0][1]['reply_markup']), [['2018'], ['All', 'Done']])
 
 
+class FilterButtonsTest(BotTestCase):
+    def menu(self, ticked=('2018', '2023')):
+        return {'message_id': 77, 'chat': {'id': 123},
+                'reply_markup': bot.filter_keyboard(['2018', '2022', '2023'], set(ticked))}
+
+    def tap(self, data, message):
+        return self.update(callback_query={'id': 'cb1', 'data': data, 'message': message})
+
+    def test_toggle_flips_one_year_in_place(self):
+        for data, expected in (('filter_toggle:2022', ['✅ 2018', '✅ 2022', '✅ 2023']),
+                               ('filter_toggle:2018', ['2018', '2022', '✅ 2023'])):
+            with self.subTest(data=data):
+                self.setUp()
+                self.tap(data, self.menu())
+                self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
+                method, payload = self.calls[1]
+                self.assertEqual(method, 'editMessageReplyMarkup')
+                self.assertEqual((payload['chat_id'], payload['message_id']), (123, 77))
+                self.assertEqual(texts(payload['reply_markup']), [expected, ['All', 'Done']])
+                self.assertEqual(TABLE.puts, [])
+
+    def test_done_building_cache_shows_progress_then_result(self):
+        response = self.tap('filter_done', self.menu())
+        self.assertEqual(response['statusCode'], 200)
+        self.assertEqual(TABLE.items['123_filter']['filter'], '2018 2023')
+        self.assertEqual(S3.puts, ['123_2018 2023.json'])
+        self.assertEqual(self.calls, [
+            ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
+            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': '⏳ Setting filter to 2018 2023…'}),
+            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023'}),
+        ])
+
+    def test_done_with_existing_cache_edits_once(self):
+        S3.objects['123_2018 2023.json'] = b'[]'
+        self.tap('filter_done', self.menu())
+        self.assertEqual(S3.puts, [])
+        self.assertEqual(self.calls, [
+            ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
+            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023'}),
+        ])
+
+    def test_done_with_nothing_ticked_keeps_menu(self):
+        self.tap('filter_done', self.menu(ticked=()))
+        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': 'Tick at least one year, or press All'})])
+        self.assertEqual(TABLE.puts, [])
+
+    def test_all_sets_filter_all(self):
+        self.tap('filter_all', self.menu())
+        self.assertEqual(TABLE.items['123_filter']['filter'], 'all')
+        self.assertEqual(self.calls[-1], ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to all'}))
+
+    def test_expired_menu(self):
+        for message in ({'message_id': 77, 'chat': {'id': 123}, 'date': 0}, None):
+            with self.subTest(message=message):
+                self.setUp()
+                self.tap('filter_done', message)
+                self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': 'Menu expired, send /filter again'})])
+                self.assertEqual(TABLE.puts, [])
+
+    def test_telegram_errors_do_not_fail_the_update(self):
+        self.fail_methods = {'answerCallbackQuery', 'editMessageText'}
+        with self.assertLogs(level='WARNING') as logs:
+            self.assertEqual(self.tap('filter_done', self.menu())['statusCode'], 200)
+        self.assertEqual(TABLE.items['123_filter']['filter'], '2018 2023')
+        self.assertEqual(len(logs.records), 3)  # answer + progress edit + final edit
+
+
 if __name__ == '__main__':
     unittest.main()
