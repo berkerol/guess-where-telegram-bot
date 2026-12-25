@@ -307,9 +307,12 @@ def handle_country_callback(callback_query):
         ticked ^= {data.removeprefix(CB_COUNTRY)}
         try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': country_keyboard(countries, ticked)})
     elif data == CB_ALL_COUNTRIES:
-        apply_menu_filter(target, years)
+        # ticks every country, or unticks them all; Done then applies it
+        ticked = set() if ticked == set(countries) else set(countries)
+        try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': country_keyboard(countries, ticked)})
     elif data == CB_COUNTRIES_DONE:
-        apply_menu_filter(target, f"{years} | {', '.join(c for c in countries if c in ticked)}")
+        # every country ticked means no country limit, which also reuses the years' cache
+        apply_menu_filter(target, years if ticked == set(countries) else f"{years} | {', '.join(c for c in countries if c in ticked)}")
 
 
 def current_filter(chat_id):

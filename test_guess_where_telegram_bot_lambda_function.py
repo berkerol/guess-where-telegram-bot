@@ -355,8 +355,21 @@ class CountryFilterTest(BotTestCase):
         self.tap('filter_countries_done', self.country_menu('all', ['Costa Rica', 'France', 'Italy'], {'Italy', 'Costa Rica'}))
         self.assertEqual(TABLE.items['123_filter']['filter'], 'all | Costa Rica, Italy')
 
-    def test_all_countries_saves_only_the_years(self):
-        self.tap('filter_all_countries', self.country_menu('2023', ['Costa Rica', 'Italy'], {'Italy'}))
+    def test_all_countries_ticks_every_country_or_unticks_them_without_saving(self):
+        for ticked, expected in ((('Italy',), ['✅ Costa Rica', '✅ France', '✅ Italy']),
+                                 ((), ['✅ Costa Rica', '✅ France', '✅ Italy']),
+                                 (('Costa Rica', 'France', 'Italy'), ['Costa Rica', 'France', 'Italy'])):
+            with self.subTest(ticked=ticked):
+                self.setUp()
+                self.tap('filter_all_countries', self.country_menu('2023', ['Costa Rica', 'France', 'Italy'], ticked))
+                self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
+                method, payload = self.calls[1]
+                self.assertEqual((method, payload['chat_id'], payload['message_id']), ('editMessageReplyMarkup', 123, 77))
+                self.assertEqual(texts(payload['reply_markup']), [expected, ['All countries', 'Done']])
+                self.assertEqual(TABLE.puts, [])
+
+    def test_done_with_every_country_ticked_saves_only_the_years(self):
+        self.tap('filter_countries_done', self.country_menu('2023', ['Costa Rica', 'Italy'], {'Costa Rica', 'Italy'}))
         self.assertEqual(TABLE.items['123_filter']['filter'], '2023')
 
     def test_done_with_nothing_ticked_keeps_menu(self):
