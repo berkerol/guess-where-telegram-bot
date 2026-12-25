@@ -39,8 +39,8 @@ class FakeS3:
             return [{'CommonPrefixes': [{'Prefix': f'Photos/{d}/'} for d in self.top_level]}]
         return [{'Contents': [{'Key': k} for k in self.photos if k.startswith(Prefix)]}]
 
-    def generate_presigned_url(self, *args, **kwargs):
-        return 'https://example.invalid/photo.jpg'
+    def generate_presigned_url(self, client_method, Params):
+        return f"https://example.invalid/{Params['Key']}"
 
 
 class FakeTable:
@@ -85,13 +85,15 @@ class BotTestCase(unittest.TestCase):
     def setUp(self):
         S3.__init__()
         TABLE.__init__()
-        self.calls, self.fail_methods = [], set()
+        self.calls, self.fail_methods, self.fail_code, self.bad_photos = [], set(), 400, set()
 
         def fake_urlopen(request):
             method = request.full_url.rsplit('/', 1)[1]
-            self.calls.append((method, json.loads(request.data)))
-            if method in self.fail_methods:
-                raise urllib.error.HTTPError(request.full_url, 400, 'Bad Request', {}, None)
+            payload = json.loads(request.data)
+            self.calls.append((method, payload))
+            rejected_photo = method == 'sendPhoto' and payload['photo'].removeprefix('https://example.invalid/') in self.bad_photos
+            if method in self.fail_methods or rejected_photo:
+                raise urllib.error.HTTPError(request.full_url, self.fail_code, 'Error', {}, None)
             reply = {'ok': True, 'result': {'message_id': 55}}
             return contextlib.nullcontext(io.BytesIO(json.dumps(reply).encode()))
 
@@ -270,6 +272,72 @@ class WebhookSecretTest(BotTestCase):
         with mock.patch.object(bot, 'WEBHOOK_SECRET_TOKEN', 'placeholder'):
             self.assert_rejected(self.update(headers={'x-telegram-bot-api-secret-token': 'placeholder'},
                                              message={'chat': {'id': 123}, 'text': '/random'}))
+
+
+class RandomPhotoTest(BotTestCase):
+    ROME = 'Photos/2018/Italy/Rome/1.jpg'
+    PARIS = 'Photos/2018/France/Paris/2.jpg'
+    LYON = 'Photos/2018/France/Lyon/3.jpg'
+    NICE = 'Photos/2018/France/Nice/4.jpg'
+
+    def setUp(self):
+        super().setUp()
+        self.set_stored_filter('all')
+        first = mock.patch('random.choice', side_effect=lambda seq: seq[0])  # deterministic: always the first left
+        first.start()
+        self.addCleanup(first.stop)
+
+    def cache(self, files):
+        S3.objects['123_all.json'] = json.dumps(files).encode()
+
+    def sent_photos(self):
+        return [payload['photo'].removeprefix('https://example.invalid/') for method, payload in self.calls if method == 'sendPhoto']
+
+    def test_skips_photo_telegram_rejects_and_drops_it_from_cache(self):
+        self.cache([self.PARIS, self.ROME])
+        self.bad_photos = {self.PARIS}
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(self.send_text('/random')['statusCode'], 200)
+        self.assertEqual(self.sent_photos(), [self.PARIS, self.ROME])
+        self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
+        self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy'})
+
+    def test_gives_up_after_three_rejected_photos_without_saving_an_answer(self):
+        self.cache([self.PARIS, self.LYON, self.NICE, self.ROME])
+        self.bad_photos = {self.PARIS, self.LYON, self.NICE, self.ROME}
+        with self.assertLogs(level='WARNING'):
+            self.send_text('/random')
+        self.assertEqual(self.sent_photos(), [self.PARIS, self.LYON, self.NICE])
+        self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
+        self.assertNotIn('123', TABLE.items)
+        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': "Couldn't send a photo, try /random again"}))
+
+    def test_filter_without_photos_replies_instead_of_crashing(self):
+        self.set_stored_filter('2030')
+        self.assertEqual(self.send_text('/random')['statusCode'], 200)
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter 2030. Change it with /filter.'})])
+
+    def test_rejecting_every_photo_left_says_no_photos(self):
+        self.cache([self.PARIS])
+        self.bad_photos = {self.PARIS}
+        with self.assertLogs(level='WARNING'):
+            self.send_text('/random')
+        self.assertEqual(json.loads(S3.objects['123_all.json']), [])
+        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter all. Change it with /filter.'}))
+
+    def test_other_telegram_errors_still_raise(self):
+        self.cache([self.ROME])
+        self.fail_methods, self.fail_code = {'sendPhoto'}, 500
+        with self.assertRaises(urllib.error.HTTPError):
+            self.send_text('/random')
+        self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
+
+    def test_cache_build_keeps_only_images(self):
+        S3.photos = ['Photos/2018/Italy/Rome/a.JPG', 'Photos/2018/Italy/Rome/b.jpeg', 'Photos/2018/Italy/Rome/c.png',
+                     'Photos/2018/Italy/Rome/d.MOV', 'Photos/2018/Italy/Rome/e.mp4', 'Photos/2018/Italy/Rome/f.aac']
+        self.send_text('/filter 2018')
+        self.assertEqual(json.loads(S3.objects['123_2018.json']), S3.photos[:3])
+        self.assertEqual(self.calls[-1][1]['text'], 'Filter is set to 2018 (3 photos, scanned in 19.8 s)')
 
 
 if __name__ == '__main__':
