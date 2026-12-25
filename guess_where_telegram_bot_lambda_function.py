@@ -22,6 +22,12 @@ TELEGRAM_BOT_TOKEN = ssm_client.get_parameter(Name='/guess-where-telegram-bot/TE
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+TICK = '✅ '
+CB_TOGGLE = 'filter_toggle:'
+CB_ALL = 'filter_all'
+CB_DONE = 'filter_done'
+BUTTONS_PER_ROW = 3
+
 
 def get_files(chat_id, set_filter: str, before_build=None):
     files = []
@@ -79,6 +85,33 @@ def set_typed_filter(chat_id, set_filter: str):
         send_telegram_message(chat_id, f'Filter is set to {set_filter}')
 
 
+def list_top_level_dirs():
+    dirs = []
+    paginator = s3_client.get_paginator('list_objects_v2')
+    for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=S3_BUCKET_PREFIX, Delimiter='/'):
+        for common_prefix in page.get('CommonPrefixes', []):
+            name = common_prefix['Prefix'].removeprefix(S3_BUCKET_PREFIX).rstrip('/')
+            # filters are stored space-separated, and Telegram rejects callback_data over 64 bytes
+            if ' ' not in name and len((CB_TOGGLE + name).encode()) <= 64:
+                dirs.append(name)
+    return dirs
+
+
+def filter_keyboard(dirs, ticked):
+    buttons = [{'text': TICK + d if d in ticked else d, 'callback_data': CB_TOGGLE + d} for d in dirs]
+    rows = [buttons[i:i + BUTTONS_PER_ROW] for i in range(0, len(buttons), BUTTONS_PER_ROW)]
+    return {'inline_keyboard': rows + [[{'text': 'All', 'callback_data': CB_ALL}, {'text': 'Done', 'callback_data': CB_DONE}]]}
+
+
+def send_filter_menu(chat_id):
+    current = table.get_item(Key={'chat_id': f'{chat_id}_filter'}).get('Item', {}).get('filter') or 'all'
+    call_telegram('sendMessage', {
+        'chat_id': chat_id,
+        'text': f'Current filter: {current}',
+        'reply_markup': filter_keyboard(list_top_level_dirs(), set(current.split(' ')))
+    })
+
+
 def send_random_photo(chat_id, file_key):
     city, country = helper.extract_city_and_country(file_key, S3_BUCKET_PREFIX)
     file_url = s3_client.generate_presigned_url('get_object', Params={'Bucket': S3_BUCKET, 'Key': file_key})
@@ -126,6 +159,8 @@ def lambda_handler(event, context):  # pylint: disable=W0613
             set_filter = 'all'
             table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
         send_random_photo(chat_id, random.choice(get_files(chat_id, set_filter)))
+    elif text.strip() == '/filter':
+        send_filter_menu(chat_id)
     elif text.startswith('/filter'):
         set_typed_filter(chat_id, text[8:])
     else:
