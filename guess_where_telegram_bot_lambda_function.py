@@ -139,6 +139,7 @@ def set_typed_filter(chat_id, set_filter: str):
         call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': progress['message']['message_id'], 'text': text})
     else:
         send_telegram_message(chat_id, text)
+    send_random_photo(chat_id, set_filter)
 
 
 def list_top_level_dirs():
@@ -259,6 +260,7 @@ def years_filter(dirs, ticked):
 def apply_menu_filter(target, new_filter):
     summary = save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
     try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter} ({summary})'})
+    send_random_photo(target['chat_id'], new_filter)
 
 
 def handle_filter_callback(callback_query):
@@ -411,6 +413,8 @@ def handle_choice_callback(callback_query):
     else:
         text = grade(chat_id, photo, 'choice' if picked.lower() == photo['country'] else 'wrong')
     try_call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': message['message_id'], 'text': text})
+    if photo and picked is not None:
+        send_random(chat_id)
 
 
 def handle_callback(callback_query):
@@ -494,6 +498,7 @@ def check_location_guess(chat_id, text):
     else:
         result = 'wrong'
     send_telegram_message(chat_id, grade(chat_id, photo, result))
+    send_random(chat_id)
 
 
 def is_from_telegram(event):
