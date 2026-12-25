@@ -109,6 +109,10 @@ def texts(keyboard):
     return [[b['text'] for b in row] for row in keyboard['inline_keyboard']]
 
 
+def today():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+
 def labels(*names):
     return {name: f'{name} (1)' for name in names}
 
@@ -528,9 +532,10 @@ class AllowlistTest(BotTestCase):
         with mock.patch.dict(SSM_VALUES, clear=False) as values, self.assertLogs(level='ERROR'):
             del values[ALLOWLIST]
             self.assertEqual(bot.load_allowed_chat_ids(), set())
+        TABLE.items['123_access'] = {'chat_id': '123_access', 'free_day': today(), 'free_used': 3}
         with mock.patch.object(bot, 'ALLOWED_CHAT_IDS', set()):
             self.send_text('/skip')
-        self.assertEqual(self.calls[-1][1]['text'], bot.OFFER_TEXT)  # no free access: the owner is offered a payment like anyone
+        self.assertEqual(self.calls[-1][1]['text'], bot.OUT_OF_PHOTOS_TEXT)  # beyond the daily free photos, the owner pays like anyone
         self.assertNotIn('sendPhoto', [method for method, _ in self.calls])
 
     def test_updates_without_a_chat_are_still_ignored(self):
@@ -551,6 +556,9 @@ class PaymentTest(BotTestCase):
     def access(self):
         return TABLE.items.get(f'{self.STRANGER}_access', {})
 
+    def used_up(self, **fields):
+        self.give(free_day=today(), free_used=3, **fields)
+
     def pay(self, payload, stars, **extra):
         return self.update(message={'chat': {'id': self.STRANGER}, 'from': {'id': self.STRANGER, 'first_name': 'Ana', 'username': 'stranger'}, 'successful_payment': {
             'currency': 'XTR', 'total_amount': stars, 'invoice_payload': payload,
@@ -566,7 +574,8 @@ class PaymentTest(BotTestCase):
         when = datetime.fromtimestamp(timestamp, timezone.utc)
         return f'{when.day} {when:%b %Y}'
 
-    def test_stranger_gets_the_offer_with_five_ways_to_pay(self):
+    def test_stranger_out_of_free_photos_gets_the_offer_with_five_ways_to_pay(self):
+        self.used_up()
         self.send('/skip')
         links = [payload for method, payload in self.calls if method == 'createInvoiceLink']
         self.assertEqual([(p['payload'], p['prices'][0]['amount'], p.get('subscription_period')) for p in links],
@@ -574,25 +583,27 @@ class PaymentTest(BotTestCase):
         self.assertTrue(all(p['currency'] == 'XTR' and p['provider_token'] == '' and len(p['prices']) == 1 for p in links))
         self.assertTrue(all(1 <= len(p['title']) <= 32 and 1 <= len(p['description']) <= 255 for p in links))  # Telegram's limits
         method, payload = self.calls[-1]
-        self.assertEqual((method, payload['chat_id'], payload['text']), ('sendMessage', 789, bot.OFFER_TEXT))
+        self.assertEqual((method, payload['chat_id'], payload['text']), ('sendMessage', 789, bot.OUT_OF_PHOTOS_TEXT))
         self.assertEqual([[(b['text'], b['url']) for b in row] for row in payload['reply_markup']['inline_keyboard']], [
             [('⭐ 500 · 1 month, unlimited', 'https://t.me/$invoice-month')],
             [('⭐ 10 · 5 photos', 'https://t.me/$invoice-photos:5'), ('⭐ 20 · 10 photos', 'https://t.me/$invoice-photos:10')],
             [('⭐ 100 · 50 photos', 'https://t.me/$invoice-photos:50'), ('⭐ 200 · 100 photos', 'https://t.me/$invoice-photos:100')]])
-        self.assertIn('⭐ 2 per photo', bot.OFFER_TEXT)
+        self.assertIn('⭐ 2 per photo', bot.PRICES_TEXT)
         self.assertEqual(TABLE.puts, [])
         self.assertNotIn('sendPhoto', self.methods())
 
     def test_invoice_links_are_created_once_per_lambda_copy(self):
+        self.used_up()
         self.send('/skip')
         self.send('rome')
         self.assertEqual(self.methods().count('createInvoiceLink'), 5)
 
     def test_stranger_button_tap_gets_the_offer(self):
+        self.used_up()
         self.update(callback_query={'id': 'cb1', 'data': 'hint_city', 'from': {'id': 789},
                                     'message': {'message_id': 77, 'chat': {'id': 789}}})
         self.assertEqual(self.calls[0], ('answerCallbackQuery', {'callback_query_id': 'cb1'}))
-        self.assertEqual(self.texts_sent(), [bot.OFFER_TEXT])
+        self.assertEqual(self.texts_sent(), [bot.OUT_OF_PHOTOS_TEXT])
 
     def test_terms_and_paysupport_answer_everyone(self):
         self.send('/terms')
@@ -620,24 +631,33 @@ class PaymentTest(BotTestCase):
         self.pay('photos:10', 20)
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 789, 'text': '⭐ Thanks! 10 photos added.'}))
         self.assertEqual(self.methods()[-1], 'sendPhoto')
-        self.assertEqual(self.access()['credits'], 9)  # the first photo used one
+        self.assertEqual((self.access()['credits'], self.access()['free_used']), (10, 1))  # free photos come first
         self.assertEqual(self.access()['payments'], [{'charge_id': 'charge-photos:10', 'payload': 'photos:10', 'stars': 20, 'paid_at': mock.ANY}])
 
     def test_photos_count_down_and_the_last_one_can_still_be_answered(self):
-        self.give(credits=1)
+        self.used_up(credits=1)
         self.send('/skip')
         self.assertEqual((self.methods(), self.access()['credits']), (['sendPhoto'], 0))
         self.send('rome')  # the open photo was paid for
-        self.assertEqual(self.texts_sent(), ['✅ Correct!', bot.OUT_OF_PHOTOS_TEXT])
+        self.assertEqual(self.texts_sent(), ['✅ Correct!', "You've used all your pack photos and today's 3 free photos. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT])
         self.assertEqual(self.methods().count('sendPhoto'), 1)
 
     def test_out_of_photos_repeats_the_prices_and_terms(self):
-        self.assertEqual(bot.OUT_OF_PHOTOS_TEXT.splitlines(), ["You've used all your photos. Get more to keep playing:"] + bot.OFFER_TEXT.splitlines()[1:])
-        self.assertEqual(bot.OFFER_TEXT.splitlines()[1:], ['⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.',
-                                                          'By paying you agree to the /terms.'])
+        self.assertEqual(bot.OUT_OF_PHOTOS_TEXT.splitlines(), ["You've used today's 3 free photos. Come back tomorrow, or get more now:",
+                                                               '⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.',
+                                                               'By paying you agree to the /terms.'])
+
+    def test_out_of_photos_message_says_what_ran_out(self):
+        for fields, expected in (({}, bot.OUT_OF_PHOTOS_TEXT), ({'credits': 0}, "You've used all your pack photos and today's 3 free photos. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT),
+                                 ({'subscribed_until': int(time.time()) - 1, 'credits': 0}, "Your month has ended and today's 3 free photos are used. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT)):
+            with self.subTest(fields=fields):
+                self.setUp()
+                self.used_up(**fields)
+                self.send('/skip')
+                self.assertEqual(self.texts_sent(), [expected])
 
     def test_a_rejected_photo_uses_no_photo(self):
-        self.give(credits=2)
+        self.used_up(credits=2)
         S3.objects['cache/all.json'] = json.dumps(['Photos/2018/France/Paris/2.jpg', 'Photos/2018/Italy/Rome/1.jpg']).encode()
         self.bad_photos = {'Photos/2018/France/Paris/2.jpg'}
         with mock.patch('random.choice', side_effect=lambda seq: seq[0]), self.assertLogs(level='WARNING'):
@@ -662,10 +682,34 @@ class PaymentTest(BotTestCase):
         self.assertEqual(self.access()['subscribed_until'], expiry)
 
     def test_expired_month_without_photos_gets_the_offer(self):
-        self.give(subscribed_until=int(time.time()) - 1, credits=0)
+        self.used_up(subscribed_until=int(time.time()) - 1, credits=0)
         self.send('/skip')
-        self.assertEqual(self.texts_sent(), [bot.OFFER_TEXT])
+        self.assertEqual(self.texts_sent(), ["Your month has ended and today's 3 free photos are used. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT])
         self.assertNotIn('sendPhoto', self.methods())
+
+    def test_new_player_gets_3_free_photos_a_day(self):
+        for guess in ('/skip', 'rome', 'rome', 'rome'):
+            self.send(guess)
+        self.assertEqual(self.methods().count('sendPhoto'), 3)
+        self.assertEqual(self.texts_sent()[-1], bot.OUT_OF_PHOTOS_TEXT)  # the third one could still be answered
+        self.assertEqual((self.access()['free_day'], self.access()['free_used']), (today(), 3))
+
+    def test_free_photos_reset_the_next_day(self):
+        self.give(free_day='2000-01-01', free_used=3)
+        self.send('/skip')
+        self.assertEqual(self.methods(), ['sendPhoto'])
+        self.assertEqual((self.access()['free_day'], self.access()['free_used']), (today(), 1))
+
+    def test_free_photos_come_before_pack_photos(self):
+        self.give(credits=5)
+        self.send('/skip')
+        self.assertEqual((self.access()['credits'], self.access()['free_used']), (5, 1))
+
+    def test_month_uses_no_free_photos(self):
+        self.give(subscribed_until=int(time.time()) + 1000)
+        self.send('/skip')
+        self.assertEqual(self.methods(), ['sendPhoto'])
+        self.assertNotIn('free_used', self.access())
 
     def test_owner_is_told_about_each_payment(self):
         expiry = int(time.time()) + self.MONTH
@@ -689,7 +733,7 @@ class PaymentTest(BotTestCase):
         with mock.patch.object(bot, 'OWNER_CHAT_ID', None):
             self.pay('photos:10', 20)
         self.assertEqual([payload['chat_id'] for method, payload in self.calls if method == 'sendMessage'], [789])
-        self.assertEqual(self.access()['credits'], 9)
+        self.assertEqual(self.access()['credits'], 10)  # the first photo was a free one
 
     def test_owner_id_parsing(self):
         for value, expected in (('555', 555), (' 555 ', 555), ('placeholder', None), ('', None)):

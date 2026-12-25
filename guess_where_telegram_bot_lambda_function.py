@@ -48,8 +48,10 @@ PRODUCTS = {'month': 500, 'photos:5': 10, 'photos:10': 20, 'photos:50': 100, 'ph
 INVOICE_LINKS = {}  # payload: invoice link, created once per Lambda copy
 PRICES_TEXT = ('⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.\n'
                'By paying you agree to the /terms.')
-OFFER_TEXT = 'Guess Where is a paid game: guess the city or country of travel photos.\n' + PRICES_TEXT
-OUT_OF_PHOTOS_TEXT = "You've used all your photos. Get more to keep playing:\n" + PRICES_TEXT
+FREE_PHOTOS_PER_DAY = 3  # for chats without a month, reset at midnight UTC
+OUT_OF_PHOTOS_TEXT = f"You've used today's {FREE_PHOTOS_PER_DAY} free photos. Come back tomorrow, or get more now:\n" + PRICES_TEXT
+PACK_USED_UP_TEXT = f"You've used all your pack photos and today's {FREE_PHOTOS_PER_DAY} free photos. Come back tomorrow, or get more now:\n" + PRICES_TEXT
+MONTH_ENDED_TEXT = f"Your month has ended and today's {FREE_PHOTOS_PER_DAY} free photos are used. Come back tomorrow, or get more now:\n" + PRICES_TEXT
 PRICE_CHANGED_TEXT = 'This offer has changed. Send /start to see the current one.'
 TERMS_TEXT = (
     'Terms\n'
@@ -294,7 +296,7 @@ def send_photo(chat_id, file_key):
 
 def send_random_photo(chat_id, set_filter: str):
     if not can_get_photo(chat_id):
-        send_offer(chat_id, OUT_OF_PHOTOS_TEXT)
+        send_offer(chat_id, out_of_photos_text(chat_id))
         return
     files, _ = get_files(set_filter)
     total = len(files)
@@ -618,19 +620,32 @@ def has_month(access):
     return int(access.get('subscribed_until', 0)) > time.time()
 
 
+def utc_today():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%d')
+
+
+def free_photos_used(access):
+    return int(access.get('free_used', 0)) if access.get('free_day') == utc_today() else 0
+
+
 def can_get_photo(chat_id):
     if str(chat_id) in ALLOWED_CHAT_IDS:
         return True
     access = paid_access(chat_id)
-    return has_month(access) or int(access.get('credits', 0)) > 0
+    return has_month(access) or free_photos_used(access) < FREE_PHOTOS_PER_DAY or int(access.get('credits', 0)) > 0
 
 
 def use_photo_credit(chat_id):
-    # a pack photo is used once it arrived; the allowlist and a running month don't count photos
+    # once a photo arrived: today's free photos go first, then pack photos; the allowlist and a running month count nothing
     if str(chat_id) in ALLOWED_CHAT_IDS:
         return
-    access = paid_access(chat_id)
-    if not has_month(access) and int(access.get('credits', 0)) > 0:
+    access = paid_access(chat_id) or {'chat_id': f'{chat_id}_access'}
+    if has_month(access):
+        return
+    used = free_photos_used(access)
+    if used < FREE_PHOTOS_PER_DAY:
+        table.put_item(Item={**access, 'free_day': utc_today(), 'free_used': used + 1})
+    elif int(access.get('credits', 0)) > 0:
         table.put_item(Item={**access, 'credits': int(access['credits']) - 1})
 
 
@@ -648,6 +663,16 @@ def invoice_link(payload):
             'title': title, 'description': description, 'payload': payload, 'provider_token': '', 'currency': 'XTR',
             'prices': [{'label': title, 'amount': PRODUCTS[payload]}], **extra})
     return INVOICE_LINKS[payload]
+
+
+def out_of_photos_text(chat_id):
+    # says what ran out: a month leaves its end date, a pack its photo count at 0
+    access = paid_access(chat_id)
+    if 'subscribed_until' in access:
+        return MONTH_ENDED_TEXT
+    if 'credits' in access:
+        return PACK_USED_UP_TEXT
+    return OUT_OF_PHOTOS_TEXT
 
 
 def send_offer(chat_id, text):
@@ -781,7 +806,7 @@ def turned_away(body, chat_id, text):
         return False
     if callback_query:
         answer_callback(callback_query)
-    send_offer(chat_id, OFFER_TEXT)
+    send_offer(chat_id, out_of_photos_text(chat_id))
     return True
 
 
