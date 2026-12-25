@@ -169,6 +169,56 @@ resource "aws_ssm_parameter" "owner_chat_id" {
   }
 }
 
+variable "alert_email" {
+  description = "Where the error alarm and the budget alert go; set it in terraform.tfvars (gitignored), not in this public file"
+  type        = string
+}
+
+resource "aws_sns_topic" "alerts" {
+  name = "guess-where-telegram-bot-alerts"
+}
+
+# AWS emails a confirmation link first; alarms reach the inbox only after it is clicked
+resource "aws_sns_topic_subscription" "alerts_email" {
+  topic_arn = aws_sns_topic.alerts.arn
+  protocol  = "email"
+  endpoint  = var.alert_email
+}
+
+# Telegram resends an update until it gets a 200, so a lasting bug shows up as a burst of errors
+resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
+  alarm_name          = "guess-where-telegram-bot-errors"
+  alarm_description   = "The bot's Lambda keeps failing"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.lambda_function.function_name }
+  statistic           = "Sum"
+  period              = 900
+  evaluation_periods  = 1
+  threshold           = 3
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# a normal month is about $1 (mostly Infrequent Access storage), so $2 means something unusual; covers the whole account
+resource "aws_budgets_budget" "monthly" {
+  name         = "guess-where-telegram-bot-monthly"
+  budget_type  = "COST"
+  limit_amount = "2"
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  notification {
+    comparison_operator        = "GREATER_THAN"
+    threshold                  = 100
+    threshold_type             = "PERCENTAGE"
+    notification_type          = "ACTUAL"
+    subscriber_email_addresses = [var.alert_email]
+  }
+}
+
 output "lambda_function_url" {
   value = aws_lambda_function_url.lambda_function_url.function_url
 }
