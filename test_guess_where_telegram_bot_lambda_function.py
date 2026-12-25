@@ -76,6 +76,7 @@ SSM_VALUES = {
     '/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN': 'TEST_TOKEN',
     '/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN': 'TEST_SECRET',
     ALLOWLIST: '123,456',  # read once at import, like the token
+    '/guess-where-telegram-bot/OWNER_CHAT_ID': '555',
 }
 
 
@@ -551,7 +552,7 @@ class PaymentTest(BotTestCase):
         return TABLE.items.get(f'{self.STRANGER}_access', {})
 
     def pay(self, payload, stars, **extra):
-        return self.update(message={'chat': {'id': self.STRANGER}, 'from': {'id': self.STRANGER}, 'successful_payment': {
+        return self.update(message={'chat': {'id': self.STRANGER}, 'from': {'id': self.STRANGER, 'first_name': 'Ana', 'username': 'stranger'}, 'successful_payment': {
             'currency': 'XTR', 'total_amount': stars, 'invoice_payload': payload,
             'telegram_payment_charge_id': f'charge-{payload}', 'provider_payment_charge_id': '', **extra}})
 
@@ -656,7 +657,8 @@ class PaymentTest(BotTestCase):
         self.give(subscribed_until=int(time.time()) + 100)
         expiry = int(time.time()) + self.MONTH
         self.pay('month', 500, is_recurring=True, subscription_expiration_date=expiry)
-        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 789, 'text': f'⭐ Your month renewed: unlimited photos until {self.day(expiry)}.'})])
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 789, 'text': f'⭐ Your month renewed: unlimited photos until {self.day(expiry)}.'}))
+        self.assertNotIn('sendPhoto', self.methods())  # the owner's notice is the only other message
         self.assertEqual(self.access()['subscribed_until'], expiry)
 
     def test_expired_month_without_photos_gets_the_offer(self):
@@ -664,6 +666,38 @@ class PaymentTest(BotTestCase):
         self.send('/skip')
         self.assertEqual(self.texts_sent(), [bot.OFFER_TEXT])
         self.assertNotIn('sendPhoto', self.methods())
+
+    def test_owner_is_told_about_each_payment(self):
+        expiry = int(time.time()) + self.MONTH
+        for args, extra, expected in (
+                (('photos:10', 20), {}, '⭐ New payment: 20 Stars for 10 photos from @stranger (789). Charge id: charge-photos:10'),
+                (('month', 500), {'is_recurring': True, 'is_first_recurring': True, 'subscription_expiration_date': expiry},
+                 '⭐ New payment: 500 Stars for 1 month from @stranger (789). Charge id: charge-month'),
+                (('month', 500), {'is_recurring': True, 'subscription_expiration_date': expiry},
+                 '⭐ Renewal: 500 Stars for 1 month from @stranger (789). Charge id: charge-month')):
+            with self.subTest(args=args, extra=extra):
+                self.setUp()
+                self.pay(*args, **extra)
+                self.assertIn(('sendMessage', {'chat_id': 555, 'text': expected}), self.calls)
+
+    def test_owner_notice_names_payers_without_a_username(self):
+        self.update(message={'chat': {'id': 789}, 'from': {'id': 789, 'first_name': 'Ana'}, 'successful_payment': {
+            'currency': 'XTR', 'total_amount': 10, 'invoice_payload': 'photos:5', 'telegram_payment_charge_id': 'c1', 'provider_payment_charge_id': ''}})
+        self.assertIn(('sendMessage', {'chat_id': 555, 'text': '⭐ New payment: 10 Stars for 5 photos from Ana (789). Charge id: c1'}), self.calls)
+
+    def test_without_an_owner_payments_work_without_a_notice(self):
+        with mock.patch.object(bot, 'OWNER_CHAT_ID', None):
+            self.pay('photos:10', 20)
+        self.assertEqual([payload['chat_id'] for method, payload in self.calls if method == 'sendMessage'], [789])
+        self.assertEqual(self.access()['credits'], 9)
+
+    def test_owner_id_parsing(self):
+        for value, expected in (('555', 555), (' 555 ', 555), ('placeholder', None), ('', None)):
+            with self.subTest(value=value), mock.patch.dict(SSM_VALUES, {'/guess-where-telegram-bot/OWNER_CHAT_ID': value}):
+                self.assertEqual(bot.load_owner_chat_id(), expected)
+        with mock.patch.dict(SSM_VALUES, clear=False) as values, self.assertLogs(level='WARNING'):
+            del values['/guess-where-telegram-bot/OWNER_CHAT_ID']
+            self.assertIsNone(bot.load_owner_chat_id())
 
     def test_allowlisted_chats_play_free(self):
         self.send('/skip', chat=123)

@@ -68,7 +68,7 @@ resource "aws_iam_role_policy" "ssm_parameter_access" {
 data "aws_iam_policy_document" "ssm_get_parameter_policy" {
   statement {
     actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.ssm_parameter.arn, aws_ssm_parameter.webhook_secret_token.arn, aws_ssm_parameter.allowed_chat_ids.arn]
+    resources = [aws_ssm_parameter.ssm_parameter.arn, aws_ssm_parameter.webhook_secret_token.arn, aws_ssm_parameter.allowed_chat_ids.arn, aws_ssm_parameter.owner_chat_id.arn]
     sid       = "GetParameterFromParameterStore"
   }
   statement {
@@ -151,6 +151,17 @@ resource "aws_ssm_parameter" "webhook_secret_token" {
 resource "aws_ssm_parameter" "allowed_chat_ids" {
   name  = "/guess-where-telegram-bot/ALLOWED_CHAT_IDS"
   type  = "StringList"
+  value = "placeholder"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
+# the owner's chat id, told about every payment; the placeholder turns those notices off
+resource "aws_ssm_parameter" "owner_chat_id" {
+  name  = "/guess-where-telegram-bot/OWNER_CHAT_ID"
+  type  = "String"
   value = "placeholder"
 
   lifecycle {

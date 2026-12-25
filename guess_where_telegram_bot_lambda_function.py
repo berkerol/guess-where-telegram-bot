@@ -40,6 +40,7 @@ CB_COUNTRIES_DONE = 'filter_countries_done'
 COUNTRY_PAGE = 'Pick countries for years: '
 TOTALS_METADATA = 'photo-counts'
 ALLOWLIST_PARAMETER = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
+OWNER_PARAMETER = '/guess-where-telegram-bot/OWNER_CHAT_ID'
 SUPPORT_CONTACT = '@berk_erol'  # shown by /paysupport
 SUBSCRIPTION_SECONDS = 2592000  # Telegram only allows 30-day Star subscriptions
 # invoice payload: price in Stars; at 2 per photo the month pays off from 250 photos, so packs suit casual players
@@ -593,6 +594,22 @@ def load_allowed_chat_ids():
 ALLOWED_CHAT_IDS = load_allowed_chat_ids()
 
 
+def load_owner_chat_id():
+    # read once when a Lambda copy starts; without it payments still work, only the owner's notice is skipped
+    try:
+        value = ssm_client.get_parameter(Name=OWNER_PARAMETER)['Parameter']['Value']
+    except ClientError as error:
+        logger.warning('Cannot read %s, so payment notices are off: %s', OWNER_PARAMETER, error)
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:  # still Terraform's placeholder
+        return None
+
+
+OWNER_CHAT_ID = load_owner_chat_id()
+
+
 def paid_access(chat_id):
     return table.get_item(Key={'chat_id': f'{chat_id}_access'}).get('Item', {})
 
@@ -654,28 +671,40 @@ def answer_pre_checkout(query):
     call_telegram('answerPreCheckoutQuery', answer)
 
 
-def record_payment(chat_id, payment):
+def tell_owner(payer, chat_id, payment, what, renewal):
+    if OWNER_CHAT_ID is None:
+        return
+    who = f"@{payer['username']}" if payer.get('username') else payer.get('first_name', 'someone')
+    kind = '⭐ Renewal' if renewal else '⭐ New payment'
+    try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"{kind}: {payment['total_amount']} Stars for {what} from {who} ({chat_id}). "
+                                                                        f"Charge id: {payment['telegram_payment_charge_id']}"})
+
+
+def record_payment(chat_id, payment, payer):
     access = paid_access(chat_id) or {'chat_id': f'{chat_id}_access'}
     payload = payment.get('invoice_payload')
     # the charge id is what a refund needs
     receipt = {'charge_id': payment['telegram_payment_charge_id'], 'payload': payload, 'stars': payment['total_amount'], 'paid_at': int(time.time())}
     access['payments'] = access.get('payments', []) + [receipt]
-    renewal = False
+    renewal, start_game = False, True
     if payload == 'month':
         access['subscribed_until'] = payment.get('subscription_expiration_date', int(time.time()) + SUBSCRIPTION_SECONDS)
         renewal = bool(payment.get('is_recurring') and not payment.get('is_first_recurring'))
         until = day_text(access['subscribed_until'])
         text = f'⭐ Your month renewed: unlimited photos until {until}.' if renewal else f'⭐ Thanks! Unlimited photos until {until}.'
+        what = '1 month'
     elif payload in PRODUCTS:
         photos = int(payload.removeprefix('photos:'))
         access['credits'] = int(access.get('credits', 0)) + photos
-        text = f'⭐ Thanks! {photos} photos added.'
+        text, what = f'⭐ Thanks! {photos} photos added.', f'{photos} photos'
     else:  # only if the products changed between checkout and payment
         logger.error('Payment for unknown product %s', payload)
-        renewal, text = True, 'Thanks! Something went wrong with this payment, please use /paysupport.'
+        start_game, what = False, payload
+        text = 'Thanks! Something went wrong with this payment, please use /paysupport.'
     table.put_item(Item=access)
     send_telegram_message(chat_id, text)
-    if not renewal and not open_photo(chat_id):
+    tell_owner(payer, chat_id, payment, what, renewal)
+    if start_game and not renewal and not open_photo(chat_id):
         send_random(chat_id)
 
 
@@ -715,7 +744,7 @@ def handled_payment(body, message, chat_id):
         answer_pre_checkout(body['pre_checkout_query'])
         return True
     if 'successful_payment' in message:
-        record_payment(chat_id, message['successful_payment'])
+        record_payment(chat_id, message['successful_payment'], message.get('from', {}))
         return True
     return False
 

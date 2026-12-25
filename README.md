@@ -7,16 +7,50 @@
 
 Telegram bot that lets you guess the location of a random photo.
 
+Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
+
 ## Overview
 
-Tap Start (or send `/start`) to receive a random photo. Then you can enter your guess and send it as a message to receive feedback (true/false), and the next photo arrives right away. The `💡 Hint`, `⏭️ Skip` and `📊 Score` buttons in place of the phone keyboard do the same as the commands below; tap the text field to type your guess. Stuck? Send `/hint` to see the first letters of the city or country, or to choose the country from up to 4 options. Send `/skip` to reveal the answer and get the next photo, or just to get a photo when none is open. Send `/score` to see how many you got right, wrong or skipped, and your current and best streak. Send `/filter` on its own to see the current filter and pick years with buttons, then tap `Countries ▸` to narrow them down to countries. Each button shows how many photos it holds. You can also type prefixes for intermediate directories directly, for example `/filter 2022 2023` or `/filter 2018/Italy`, and add countries after a `|`, for example `/filter 2023 | Italy, Costa Rica` or `/filter all | Italy`. Setting a filter sends the first photo from it. Chats that aren't on the allowlist can pay with Telegram Stars: ⭐ 500 a month for unlimited photos, or packs of 5, 10, 50 or 100 photos at ⭐ 2 per photo. `/terms` shows the terms and privacy note, and `/paysupport` how to get help with a payment. Made with [python-telegram-bot](https://python-telegram-bot.org/). Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
+### How to play
+
+1. Tap **Start** (or send `/start`) to receive a random photo.
+2. Send your guess, a city or a country, as a message. You get feedback (correct or wrong), and the next photo arrives right away.
+3. Use the `💡 Hint`, `⏭️ Skip` and `📊 Score` buttons in place of the phone keyboard, or the commands below. Tap the text field to type your guess.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `/hint` | Shows the first letters of the city or country, or lets you choose the country from up to 4 options. |
+| `/skip` | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
+| `/score` | Shows how many you got right, wrong or skipped, and your current and best streak. |
+| `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸`. Each button shows how many photos it holds. |
+| `/terms` | Shows the terms and privacy note. |
+| `/paysupport` | Shows how to get help with a payment. |
+
+### Typed filters
+
+Instead of the buttons, you can type a filter directly. Setting a filter sends the first photo from it.
+
+* Prefixes for intermediate directories, for example `/filter 2022 2023` or `/filter 2018/Italy`
+* Countries after a `|`, for example `/filter 2023 | Italy, Costa Rica` or `/filter all | Italy`
+
+### Access
+
+Chats on the allowlist play for free. Other chats can pay with Telegram Stars: ⭐ 500 a month for unlimited photos, or packs of 5, 10, 50 or 100 photos at ⭐ 2 per photo.
+
+### Scripts
+
+Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
 
 There are 2 scripts that use the Telegram API in 2 different ways.
 
-* `guess_where_telegram_bot.py`: This is using the polling method (fetching new messages from Telegram API periodically) with python-telegram-bot library (`getUpdates`). It needs to be run on a server (e.g. AWS EC2).
+* `guess_where_telegram_bot.py` (old and unmaintained): This is using the polling method (fetching new messages from Telegram API periodically) with python-telegram-bot library (`getUpdates`). It needs to be run on a server (e.g. AWS EC2).
 * `guess_where_telegram_bot_lambda_function.py`: This is used as a webhook that will be called by Telegram to receive new messages. It needs to be run as a function (e.g. AWS Lambda).
 
 ## Polling (`guess_where_telegram_bot.py`)
+
+> This script is old and unmaintained. It has none of the newer features (filter buttons, hints, scores, payments, allowlist) and shares one photo list across all chats. The webhook below is what runs. It is made with [python-telegram-bot](https://python-telegram-bot.org/).
 
 ### Installation & Usage
 
@@ -43,9 +77,9 @@ Following environment variables have to be set.
 It is using the following AWS services.
 
 * **Lambda** to run the Python script
-* **DynamoDB** to store the last location and current filter
-* **S3** to store the current set of paths of photos in a JSON file
-* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN` and `ALLOWED_CHAT_IDS`
+* **DynamoDB** to store each chat's current photo, filter, score and payments
+* **S3** to store the photos, and a cached list of photos per filter in `cache/{filter}.json` (the `all` list also carries the photo totals for the filter menus)
+* **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN`, `ALLOWED_CHAT_IDS` and `OWNER_CHAT_ID`
 * **CloudWatch** to store the logs
 
 ### Prerequisites
@@ -72,6 +106,12 @@ aws lambda update-function-configuration --region eu-central-1 --function-name g
 
 While the parameter is missing or still holds Terraform's `placeholder` value, nobody can play for free.
 
+The bot tells the owner about every payment and renewal (amount, product, payer and charge id) when `OWNER_CHAT_ID` holds the owner's chat id. It is read once when the function starts, like the allowlist:
+
+```sh
+aws ssm put-parameter --region eu-central-1 --name /guess-where-telegram-bot/OWNER_CHAT_ID --type String --overwrite --value "111111111"
+```
+
 Payments are stored per chat in the DynamoDB item `{chat_id}_access`: `credits` (pack photos left), `subscribed_until` (Unix time) and `payments`, which keeps each payment's `charge_id`. To refund a payment, then adjust or delete that item (and for a month, also stop its renewal):
 
 ```sh
@@ -82,7 +122,7 @@ curl -s "https://api.telegram.org/bot$TOKEN/editUserStarSubscription" --form-str
 
 ## Photo Structure
 
-Photos can only be read if they are structured in a specific way.
+Photos can only be read if they are structured in a specific way. Only `.jpg`, `.jpeg` and `.png` files count as photos; videos and other files are skipped.
 
 ### Directories by city as last directory
 
@@ -110,13 +150,17 @@ There must be at least one directory between bucket and photo directories in you
 
 * [boto3 S3](https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/s3.html)
 
-## Continous Integration
+## Continuous Integration
 
-It is setup using GitHub Actions in `lint` job in `.github/workflows/lint_and_deploy.yml`
+It is set up using GitHub Actions in the `lint` job in `.github/workflows/lint_and_deploy.yml`, which lints the code and runs the unit tests. To run the tests locally (they fake AWS and Telegram, so nothing needs to be set up):
+
+```sh
+python3 -m unittest
+```
 
 ## Continuous Delivery
 
-`guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in `deploy` job in `.github/workflows/lint_and_deploy.yml`
+`guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in the `deploy` job in `.github/workflows/lint_and_deploy.yml`, on every push (to any branch) that changes the bot or its tests
 
 ## Contribution
 
