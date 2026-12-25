@@ -340,5 +340,27 @@ class RandomPhotoTest(BotTestCase):
         self.assertEqual(self.calls[-1][1]['text'], 'Filter is set to 2018 (3 photos, scanned in 19.8 s)')
 
 
+class UnhandledUpdateTest(BotTestCase):
+    def test_ignores_updates_it_does_not_handle(self):
+        for body in ({'edited_message': {'chat': {'id': 123}, 'text': 'rome'}},
+                     {'my_chat_member': {'chat': {'id': 123}, 'new_chat_member': {'status': 'kicked'}}},
+                     {'message': {'chat': {'id': 123}, 'video': {'file_id': 'x'}}},
+                     {'message': {'chat': {'id': 123}, 'new_chat_members': [{'id': 1}]}}):
+            with self.subTest(body=body):
+                self.setUp()
+                self.assertEqual(self.update(**body)['statusCode'], 200)
+                self.assertEqual(self.calls, [])
+                self.assertEqual(TABLE.puts, [])
+
+    def test_asks_for_text_when_guess_is_sticker_photo_or_voice(self):
+        for media in ('sticker', 'photo', 'voice'):
+            with self.subTest(media=media):
+                self.setUp()
+                TABLE.items['123'] = {'chat_id': '123', 'city': 'rome', 'country': 'italy'}
+                self.assertEqual(self.update(message={'chat': {'id': 123}, media: {'file_id': 'x'}})['statusCode'], 200)
+                self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': 'Send your guess as text'})])
+                self.assertIn('123', TABLE.items)  # the open question is not used up
+
+
 if __name__ == '__main__':
     unittest.main()
