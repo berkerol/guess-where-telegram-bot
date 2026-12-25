@@ -40,6 +40,10 @@ PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo is open. Send /skip to get one!'
+HINT_LABEL, SKIP_LABEL, SCORE_LABEL = '💡 Hint', '⏭️ Skip', '📊 Score'
+# shown where the phone keyboard is; tapping the text field still opens the normal keyboard for typing a guess
+REPLY_KEYBOARD = {'keyboard': [[{'text': HINT_LABEL}, {'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
+                  'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'}
 SCORE_FIELDS = ('city', 'country', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
 CB_CHOOSE = 'hint_choose'
 CB_CHOICE = 'choice:'
@@ -114,7 +118,8 @@ def send_telegram_photo(chat_id, photo):
     call_telegram('sendPhoto', {
         'chat_id': chat_id,
         'photo': photo,
-        'caption': 'Guess the city or country!'
+        'caption': 'Guess the city or country!',
+        'reply_markup': REPLY_KEYBOARD
     })
 
 
@@ -518,8 +523,11 @@ def send_random(chat_id):
     send_random_photo(chat_id, current_filter(chat_id))
 
 
-# /start is what Telegram's Start button sends in a new chat
-COMMANDS = {'/start': skip_photo, '/skip': skip_photo, '/hint': send_hint_menu, '/score': send_score}
+# /start is what Telegram's Start button sends in a new chat, and a keyboard button sends its label as a message.
+# Keys drop the emoji variation selector (U+FE0F), so a label matches whether or not a client keeps it.
+COMMANDS = {key.replace('\ufe0f', ''): handler for key, handler in (
+    ('/start', skip_photo), ('/skip', skip_photo), (SKIP_LABEL, skip_photo),
+    ('/hint', send_hint_menu), (HINT_LABEL, send_hint_menu), ('/score', send_score), (SCORE_LABEL, send_score))}
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
@@ -532,14 +540,15 @@ def lambda_handler(event, context):  # pylint: disable=W0613
     message = body.get('message', {})
     chat_id = message.get('chat', {}).get('id', '')
     text = message.get('text', '')
+    command = COMMANDS.get(text.replace('\ufe0f', ''))
     if 'callback_query' in body:
         handle_callback(body['callback_query'])
     elif chat_id == '' or text == '':
         # edited messages, status updates, other media: still answered with 200, or Telegram keeps resending them
         if chat_id != '' and any(key in message for key in GUESS_LIKE_MEDIA):
             send_telegram_message(chat_id, 'Send your guess as text')
-    elif text in COMMANDS:
-        COMMANDS[text](chat_id)
+    elif command:
+        command(chat_id)
     elif text.strip() == '/filter':
         send_filter_menu(chat_id)
     elif text.startswith('/filter'):

@@ -809,5 +809,28 @@ class AutoNextTest(BotTestCase):
         self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter 2030. Change it with /filter.'}))
 
 
+class ReplyKeyboardTest(BotTestCase):
+    def open_photo(self):
+        TABLE.items['123'] = {'chat_id': '123', 'city': 'paris', 'country': 'france'}
+
+    def test_every_photo_carries_the_button_row(self):
+        self.send_text('/skip')
+        [(method, payload)] = self.calls
+        self.assertEqual(method, 'sendPhoto')
+        self.assertEqual(payload['reply_markup'], {
+            'keyboard': [[{'text': '💡 Hint'}, {'text': '⏭️ Skip'}, {'text': '📊 Score'}]],
+            'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'})
+
+    def test_buttons_work_like_their_commands(self):
+        for label, first_reply in (('💡 Hint', 'Which hint?'), ('📊 Score', '✅ 0 correct (0 city, 0 country, 0 by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)'),
+                                   ('⏭️ Skip', '⏭️ Skipped. It was Paris in France'), ('⏭ Skip', '⏭️ Skipped. It was Paris in France')):
+            with self.subTest(label=label):
+                self.setUp()
+                self.open_photo()
+                self.send_text(label)
+                self.assertEqual(self.calls[0][1]['text'], first_reply)
+                self.assertEqual(TABLE.items.get('123_score', {}).get('wrong', 0), 0)  # never graded as a guess
+
+
 if __name__ == '__main__':
     unittest.main()
