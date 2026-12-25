@@ -6,7 +6,37 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 
 ## Overview
 
-Tap Start (or send `/start`) to receive a random photo. Then you can enter your guess and send it as a message to receive feedback (true/false), and the next photo arrives right away. The `💡 Hint`, `⏭️ Skip` and `📊 Score` buttons in place of the phone keyboard do the same as the commands below; tap the text field to type your guess. Stuck? Send `/hint` to see the first letters of the city or country, or to choose the country from up to 4 options. Send `/skip` to reveal the answer and get the next photo, or just to get a photo when none is open. Send `/score` to see how many you got right, wrong or skipped, and your current and best streak. Send `/filter` on its own to see the current filter and pick years with buttons, then tap `Countries ▸` to narrow them down to countries. Each button shows how many photos it holds. You can also type prefixes for intermediate directories directly, for example `/filter 2022 2023` or `/filter 2018/Italy`, and add countries after a `|`, for example `/filter 2023 | Italy, Costa Rica` or `/filter all | Italy`. Setting a filter sends the first photo from it. Chats that aren't on the allowlist can pay with Telegram Stars: ⭐ 500 a month for unlimited photos, or packs of 5, 10, 50 or 100 photos at ⭐ 2 per photo. `/terms` shows the terms and privacy note, and `/paysupport` how to get help with a payment. Made with [python-telegram-bot](https://python-telegram-bot.org/). Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
+### How to play
+
+1. Tap **Start** (or send `/start`) to receive a random photo.
+2. Send your guess, a city or a country, as a message. You get feedback (correct or wrong), and the next photo arrives right away.
+3. Use the `💡 Hint`, `⏭️ Skip` and `📊 Score` buttons in place of the phone keyboard, or the commands below. Tap the text field to type your guess.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `/hint` | Shows the first letters of the city or country, or lets you choose the country from up to 4 options. |
+| `/skip` | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
+| `/score` | Shows how many you got right, wrong or skipped, and your current and best streak. |
+| `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸`. Each button shows how many photos it holds. |
+| `/terms` | Shows the terms and privacy note. |
+| `/paysupport` | Shows how to get help with a payment. |
+
+### Typed filters
+
+Instead of the buttons, you can type a filter directly. Setting a filter sends the first photo from it.
+
+* Prefixes for intermediate directories, for example `/filter 2022 2023` or `/filter 2018/Italy`
+* Countries after a `|`, for example `/filter 2023 | Italy, Costa Rica` or `/filter all | Italy`
+
+### Access
+
+Chats on the allowlist play for free. Other chats can pay with Telegram Stars: ⭐ 500 a month for unlimited photos, or packs of 5, 10, 50 or 100 photos at ⭐ 2 per photo.
+
+### Scripts
+
+Made with [python-telegram-bot](https://python-telegram-bot.org/). Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
 
 There are 2 scripts that use the Telegram API in 2 different ways.
 
