@@ -35,6 +35,7 @@ PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo has been sent yet. Use /random first!'
+SCORE_FIELDS = ('city', 'country', 'wrong', 'skipped', 'streak', 'best_streak')
 HINT_PARTS = {'hint_city': ('city',), 'hint_country': ('country',), 'hint_both': ('city', 'country')}
 HINT_KEYBOARD = {'inline_keyboard': [[{'text': 'City', 'callback_data': 'hint_city'},
                                       {'text': 'Country', 'callback_data': 'hint_country'},
@@ -252,8 +253,38 @@ def skip_photo(chat_id):
         send_telegram_message(chat_id, NO_PHOTO_TEXT)
         return
     table.delete_item(Key={'chat_id': str(chat_id)})
+    record_result(chat_id, 'skipped')
     send_telegram_message(chat_id, f"⏭️ Skipped. It was {photo['city'].title()} in {photo['country'].title()}")
     send_random_photo(chat_id, current_filter(chat_id))
+
+
+def get_score(chat_id):
+    item = table.get_item(Key={'chat_id': f'{chat_id}_score'}).get('Item', {})
+    return {field: int(item.get(field, 0)) for field in SCORE_FIELDS}
+
+
+def record_result(chat_id, result):
+    # result is 'city' or 'country' (correct), 'wrong' or 'skipped'; returns the updated score
+    score = get_score(chat_id)
+    score[result] += 1
+    if result in ('city', 'country'):
+        score['streak'] += 1
+        score['best_streak'] = max(score['best_streak'], score['streak'])
+    else:
+        score['streak'] = 0
+    table.put_item(Item={'chat_id': f'{chat_id}_score', **score})
+    return score
+
+
+def streak_text(score):
+    return f" 🔥 {score['streak']} in a row" if score['streak'] >= 2 else ''
+
+
+def send_score(chat_id):
+    score = get_score(chat_id)
+    send_telegram_message(chat_id, f"✅ {score['city'] + score['country']} correct ({score['city']} city, {score['country']} country)\n"
+                                   f"❌ {score['wrong']} wrong · ⏭️ {score['skipped']} skipped\n"
+                                   f"🔥 Streak: {score['streak']} (best {score['best_streak']})")
 
 
 def check_location_guess(chat_id, text):
@@ -268,10 +299,11 @@ def check_location_guess(chat_id, text):
     city = correct_location['Item']['city']
     country = correct_location['Item']['country']
     if user_guess == city or user_guess in city.split(' '):
-        send_telegram_message(chat_id, '✅ Correct!')
+        send_telegram_message(chat_id, f"✅ Correct!{streak_text(record_result(chat_id, 'city'))}")
     elif user_guess == country or user_guess in country.split(' '):
-        send_telegram_message(chat_id, f'✅ Correct! City was {city.title()}')
+        send_telegram_message(chat_id, f"✅ Correct! City was {city.title()}{streak_text(record_result(chat_id, 'country'))}")
     else:
+        record_result(chat_id, 'wrong')
         send_telegram_message(chat_id, f'❌ Wrong! The correct location was: {city.title()} in {country.title()}')
 
 
@@ -281,6 +313,13 @@ def is_from_telegram(event):
         return False
     received = (event.get('headers') or {}).get('x-telegram-bot-api-secret-token', '')
     return hmac.compare_digest(received.encode(), WEBHOOK_SECRET_TOKEN.encode())
+
+
+def send_random(chat_id):
+    send_random_photo(chat_id, current_filter(chat_id))
+
+
+COMMANDS = {'/random': send_random, '/hint': send_hint_menu, '/skip': skip_photo, '/score': send_score}
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
@@ -302,12 +341,8 @@ def lambda_handler(event, context):  # pylint: disable=W0613
         # edited messages, status updates, other media: still answered with 200, or Telegram keeps resending them
         if chat_id != '' and any(key in message for key in GUESS_LIKE_MEDIA):
             send_telegram_message(chat_id, 'Send your guess as text')
-    elif text == '/random':
-        send_random_photo(chat_id, current_filter(chat_id))
-    elif text == '/hint':
-        send_hint_menu(chat_id)
-    elif text == '/skip':
-        skip_photo(chat_id)
+    elif text in COMMANDS:
+        COMMANDS[text](chat_id)
     elif text.strip() == '/filter':
         send_filter_menu(chat_id)
     elif text.startswith('/filter'):

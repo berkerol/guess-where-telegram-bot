@@ -9,7 +9,7 @@ Telegram bot that lets you guess the location of a random photo.
 
 ## Overview
 
-You can start by sending `/random` command to receive a random photo. Then you can enter your guess and send it as a message to receive feedback (true/false). Stuck? Send `/hint` to see the first letters of the city or country, or `/skip` to reveal the answer and get the next photo. Send `/filter` on its own to see the current filter and pick years with buttons, or type prefixes for intermediate directories directly, for example `/filter 2022 2023` or `/filter 2018/Italy`. Made with [python-telegram-bot](https://python-telegram-bot.org/). Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
+You can start by sending `/random` command to receive a random photo. Then you can enter your guess and send it as a message to receive feedback (true/false). Stuck? Send `/hint` to see the first letters of the city or country, or `/skip` to reveal the answer and get the next photo. Send `/score` to see how many you got right, wrong or skipped, and your current and best streak. Send `/filter` on its own to see the current filter and pick years with buttons, or type prefixes for intermediate directories directly, for example `/filter 2022 2023` or `/filter 2018/Italy`. Made with [python-telegram-bot](https://python-telegram-bot.org/). Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
 
 There are 2 scripts that use the Telegram API in 2 different ways.
 

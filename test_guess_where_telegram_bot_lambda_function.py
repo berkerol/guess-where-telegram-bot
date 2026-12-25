@@ -8,6 +8,7 @@ import types
 import unittest
 import urllib.error
 from datetime import datetime, timezone
+from decimal import Decimal
 from unittest import mock
 
 
@@ -423,6 +424,56 @@ class HintAndSkipTest(BotTestCase):
     def test_skip_without_open_photo(self):
         self.send_text('/skip')
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.NO_PHOTO})])
+
+
+class ScoreTest(BotTestCase):
+    def open_photo(self, city, country):
+        TABLE.items['123'] = {'chat_id': '123', 'city': city, 'country': country}
+
+    def set_score(self, **fields):
+        TABLE.items['123_score'] = {'chat_id': '123_score', **fields}
+
+    def score(self):
+        return {k: v for k, v in TABLE.items['123_score'].items() if k != 'chat_id'}
+
+    def test_correct_city_counts_and_grows_streak(self):
+        self.open_photo('rome', 'italy')
+        self.send_text('rome')
+        self.open_photo('paris', 'france')
+        self.send_text('paris')
+        self.assertEqual([payload['text'] for _, payload in self.calls], ['✅ Correct!', '✅ Correct! 🔥 2 in a row'])
+        self.assertEqual(self.score(), {'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
+
+    def test_country_guess_counts_as_country(self):
+        self.open_photo('rome', 'italy')
+        self.send_text('italy')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': '✅ Correct! City was Rome'})])
+        self.assertEqual(self.score(), {'city': 0, 'country': 1, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
+
+    def test_wrong_guess_resets_streak_but_keeps_best(self):
+        self.set_score(city=3, country=0, wrong=0, skipped=0, streak=3, best_streak=5)
+        self.open_photo('rome', 'italy')
+        self.send_text('paris')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy'})])
+        self.assertEqual(self.score(), {'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
+
+    def test_skip_counts_and_resets_streak(self):
+        self.set_score(city=2, country=0, wrong=0, skipped=0, streak=2, best_streak=2)
+        self.set_stored_filter('all')
+        self.open_photo('paris', 'france')
+        self.send_text('/skip')
+        self.assertEqual(self.score(), {'city': 2, 'country': 0, 'wrong': 0, 'skipped': 1, 'streak': 0, 'best_streak': 2})
+
+    def test_score_command_shows_totals(self):
+        # real DynamoDB returns numbers as Decimal
+        self.set_score(city=Decimal(31), country=Decimal(11), wrong=Decimal(18), skipped=Decimal(5), streak=Decimal(4), best_streak=Decimal(12))
+        self.send_text('/score')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text':
+                                       '✅ 42 correct (31 city, 11 country)\n❌ 18 wrong · ⏭️ 5 skipped\n🔥 Streak: 4 (best 12)'})])
+
+    def test_score_starts_at_zero(self):
+        self.send_text('/score')
+        self.assertEqual(self.calls[0][1]['text'], '✅ 0 correct (0 city, 0 country)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)')
 
 
 if __name__ == '__main__':
