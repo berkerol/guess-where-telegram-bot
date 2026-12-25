@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import random
+import time
 import urllib.error
 import urllib.request
 
@@ -33,10 +34,13 @@ BUTTONS_PER_ROW = 3
 
 
 def get_files(chat_id, set_filter: str, before_build=None):
+    # returns (files, cached_at); cached_at is None when the list was just built
     files = []
+    cached_at = None
     try:
         response = s3_client.get_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json')
         files = json.loads(response['Body'].read())
+        cached_at = response['LastModified']
     except s3_client.exceptions.NoSuchKey:
         if before_build:
             before_build()
@@ -47,7 +51,7 @@ def get_files(chat_id, set_filter: str, before_build=None):
             for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=S3_BUCKET_PREFIX + prefix):
                 files.extend([obj['Key'] for obj in page.get('Contents', [])])
         s3_client.put_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json', Body=json.dumps(files))
-    return files
+    return files, cached_at
 
 
 def call_telegram(method, payload):
@@ -80,7 +84,12 @@ def send_telegram_photo(chat_id, photo):
 
 def save_filter(chat_id, set_filter: str, before_build=None):
     table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
-    get_files(chat_id, set_filter, before_build)
+    started = time.monotonic()
+    files, cached_at = get_files(chat_id, set_filter, before_build)
+    photos = f"{len(files):,} photo{'' if len(files) == 1 else 's'}"
+    if cached_at:
+        return f'{photos}, cached on {cached_at.day} {cached_at:%b %Y}'
+    return f'{photos}, scanned in {time.monotonic() - started:.1f} s'
 
 
 def set_typed_filter(chat_id, set_filter: str):
@@ -89,11 +98,11 @@ def set_typed_filter(chat_id, set_filter: str):
     def show_progress():
         progress['message'] = send_telegram_message(chat_id, f'⏳ Setting filter to {set_filter}…')
 
-    save_filter(chat_id, set_filter, show_progress)
+    text = f'Filter is set to {set_filter} ({save_filter(chat_id, set_filter, show_progress)})'
     if progress:
-        call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': progress['message']['message_id'], 'text': f'Filter is set to {set_filter}'})
+        call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': progress['message']['message_id'], 'text': text})
     else:
-        send_telegram_message(chat_id, f'Filter is set to {set_filter}')
+        send_telegram_message(chat_id, text)
 
 
 def list_top_level_dirs():
@@ -161,8 +170,8 @@ def handle_filter_callback(callback_query):
         try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(dirs, ticked)})
     elif data in (CB_DONE, CB_ALL):
         new_filter = 'all' if data == CB_ALL else ' '.join(d for d in dirs if d in ticked)
-        save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
-        try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter}'})
+        summary = save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
+        try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter} ({summary})'})
 
 
 def check_location_guess(chat_id, text):
@@ -215,7 +224,7 @@ def lambda_handler(event, context):  # pylint: disable=W0613
         else:
             set_filter = 'all'
             table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
-        send_random_photo(chat_id, random.choice(get_files(chat_id, set_filter)))
+        send_random_photo(chat_id, random.choice(get_files(chat_id, set_filter)[0]))
     elif text.strip() == '/filter':
         send_filter_menu(chat_id)
     elif text.startswith('/filter'):

@@ -1,11 +1,13 @@
 import contextlib
 import io
+import itertools
 import json
 import os
 import sys
 import types
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from unittest import mock
 
 
@@ -23,7 +25,7 @@ class FakeS3:
     def get_object(self, Bucket, Key):
         if Key not in self.objects:
             raise NoSuchKey()
-        return {'Body': io.BytesIO(self.objects[Key])}
+        return {'Body': io.BytesIO(self.objects[Key]), 'LastModified': datetime(2026, 12, 25, 1, 0, tzinfo=timezone.utc)}
 
     def put_object(self, Bucket, Key, Body):
         self.puts.append(Key)
@@ -96,6 +98,9 @@ class BotTestCase(unittest.TestCase):
         patcher = mock.patch('urllib.request.urlopen', fake_urlopen)
         patcher.start()
         self.addCleanup(patcher.stop)
+        clock = mock.patch('time.monotonic', side_effect=itertools.count(100.0, 19.8))  # every scan takes 19.8 s
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def update(self, headers=None, **body):
         if headers is None:
@@ -116,14 +121,19 @@ class TypedFilterTest(BotTestCase):
         self.assertEqual(S3.puts, ['123_2018/Switzerland.json'])
         self.assertEqual(self.calls, [
             ('sendMessage', {'chat_id': 123, 'text': '⏳ Setting filter to 2018/Switzerland…'}),
-            ('editMessageText', {'chat_id': 123, 'message_id': 55, 'text': 'Filter is set to 2018/Switzerland'}),
+            ('editMessageText', {'chat_id': 123, 'message_id': 55, 'text': 'Filter is set to 2018/Switzerland (0 photos, scanned in 19.8 s)'}),
         ])
 
     def test_typed_filter_with_existing_cache_replies_once(self):  # safety net: passes before and after
         S3.objects['123_2018.json'] = b'["Photos/2018/Italy/Rome/1.jpg"]'
         self.send_text('/filter 2018')
         self.assertEqual(S3.puts, [])
-        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': 'Filter is set to 2018'})])
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': 'Filter is set to 2018 (1 photo, cached on 25 Dec 2026)'})])
+
+    def test_photo_count_uses_thousands_separator(self):
+        S3.photos = [f'Photos/2018/Italy/Rome/{i}.jpg' for i in range(1234)]
+        self.send_text('/filter 2018')
+        self.assertEqual(self.calls[-1][1]['text'], 'Filter is set to 2018 (1,234 photos, scanned in 19.8 s)')
 
     def test_random_building_cache_sends_only_the_photo(self):  # safety net: passes before and after
         self.send_text('/random')
@@ -203,7 +213,7 @@ class FilterButtonsTest(BotTestCase):
         self.assertEqual(self.calls, [
             ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': '⏳ Setting filter to 2018 2023…'}),
-            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023'}),
+            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023 (1 photo, scanned in 19.8 s)'}),
         ])
 
     def test_done_with_existing_cache_edits_once(self):
@@ -212,7 +222,7 @@ class FilterButtonsTest(BotTestCase):
         self.assertEqual(S3.puts, [])
         self.assertEqual(self.calls, [
             ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
-            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023'}),
+            ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to 2018 2023 (0 photos, cached on 25 Dec 2026)'}),
         ])
 
     def test_done_with_nothing_ticked_keeps_menu(self):
@@ -223,7 +233,7 @@ class FilterButtonsTest(BotTestCase):
     def test_all_sets_filter_all(self):
         self.tap('filter_all', self.menu())
         self.assertEqual(TABLE.items['123_filter']['filter'], 'all')
-        self.assertEqual(self.calls[-1], ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to all'}))
+        self.assertEqual(self.calls[-1], ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': 'Filter is set to all (1 photo, scanned in 19.8 s)'}))
 
     def test_expired_menu(self):
         for message in ({'message_id': 77, 'chat': {'id': 123}, 'date': 0}, None):
