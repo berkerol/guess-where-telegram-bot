@@ -5,7 +5,7 @@
 [![contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg)](https://github.com/berkerol/guess-where-telegram-bot/issues)
 [![license](https://img.shields.io/badge/license-GNU%20GPL%20v3.0-blue.svg)](https://github.com/berkerol/guess-where-telegram-bot/blob/master/LICENSE)
 
-Telegram bot that lets you guess the location of a random photo.
+Telegram bot that lets you guess the location of a random photo. Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
 
 Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 
@@ -40,8 +40,6 @@ Instead of the buttons, you can type a filter directly. Setting a filter sends t
 Chats on the allowlist play for free. Other chats can pay with Telegram Stars: ⭐ 500 a month for unlimited photos, or packs of 5, 10, 50 or 100 photos at ⭐ 2 per photo.
 
 ### Scripts
-
-Inspired by another game of mine [guess-where](https://github.com/berkerol/guess-where).
 
 There are 2 scripts that use the Telegram API in 2 different ways.
 
