@@ -28,14 +28,35 @@ resource "aws_iam_role_policy_attachment" "execution_role" {
   role       = aws_iam_role.iam_role.name
 }
 
-resource "aws_iam_role_policy_attachment" "dynamodb_full_access" {
-  policy_arn = "arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess"
-  role       = aws_iam_role.iam_role.name
+resource "aws_iam_role_policy" "bot_data_access" {
+  name   = "AccessBotBucketAndTable"
+  role   = aws_iam_role.iam_role.id
+  policy = data.aws_iam_policy_document.bot_data_access_policy.json
 }
 
-resource "aws_iam_role_policy_attachment" "s3_full_access" {
-  policy_arn = "arn:aws:iam::aws:policy/AmazonS3FullAccess"
-  role       = aws_iam_role.iam_role.name
+data "aws_iam_policy_document" "bot_data_access_policy" {
+  # ListBucket is also what makes a missing cache file a NoSuchKey instead of AccessDenied
+  statement {
+    sid       = "ListPhotos"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.s3_bucket.arn]
+  }
+  # Presigned photo URLs are signed with this role, so Telegram's downloads need GetObject too
+  statement {
+    sid       = "ReadPhotosAndCaches"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.s3_bucket.arn}/*"]
+  }
+  statement {
+    sid       = "WriteCaches"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.s3_bucket.arn}/*.json"]
+  }
+  statement {
+    sid       = "GameState"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
+    resources = [aws_dynamodb_table.dynamodb_table.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "ssm_parameter_access" {
@@ -46,9 +67,19 @@ resource "aws_iam_role_policy" "ssm_parameter_access" {
 
 data "aws_iam_policy_document" "ssm_get_parameter_policy" {
   statement {
-    actions   = ["ssm:GetParameter", "kms:Decrypt"]
-    resources = ["*"]
+    actions   = ["ssm:GetParameter"]
+    resources = [aws_ssm_parameter.ssm_parameter.arn, aws_ssm_parameter.webhook_secret_token.arn]
     sid       = "GetParameterFromParameterStore"
+  }
+  statement {
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+    sid       = "DecryptParametersViaParameterStore"
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.eu-central-1.amazonaws.com"]
+    }
   }
 }
 
