@@ -141,8 +141,8 @@ class TypedFilterTest(BotTestCase):
         self.send_text('/filter 2018')
         self.assertEqual(self.calls[1][1]['text'], 'Filter is set to 2018 (1,234 photos, scanned in 19.8 s)')
 
-    def test_random_building_cache_sends_only_the_photo(self):  # safety net: passes before and after
-        self.send_text('/random')
+    def test_skip_without_photo_building_cache_sends_only_the_photo(self):
+        self.send_text('/skip')
         self.assertEqual(S3.puts, ['123_all.json'])
         self.assertEqual([method for method, _ in self.calls], ['sendPhoto'])
 
@@ -397,7 +397,7 @@ class WebhookSecretTest(BotTestCase):
         for headers in ({}, {'x-telegram-bot-api-secret-token': 'WRONG'}, {'x-telegram-bot-api-secret-token': 'ü'}):
             with self.subTest(headers=headers):
                 self.setUp()
-                self.assert_rejected(self.update(headers=headers, message={'chat': {'id': 123}, 'text': '/random'}))
+                self.assert_rejected(self.update(headers=headers, message={'chat': {'id': 123}, 'text': '/skip'}))
 
     def test_rejects_event_without_headers_or_body(self):
         self.assert_rejected(bot.lambda_handler({'body': 'not json'}, None))
@@ -405,7 +405,7 @@ class WebhookSecretTest(BotTestCase):
     def test_rejects_terraform_placeholder_as_secret(self):
         with mock.patch.object(bot, 'WEBHOOK_SECRET_TOKEN', 'placeholder'):
             self.assert_rejected(self.update(headers={'x-telegram-bot-api-secret-token': 'placeholder'},
-                                             message={'chat': {'id': 123}, 'text': '/random'}))
+                                             message={'chat': {'id': 123}, 'text': '/skip'}))
 
 
 class RandomPhotoTest(BotTestCase):
@@ -431,7 +431,7 @@ class RandomPhotoTest(BotTestCase):
         self.cache([self.PARIS, self.ROME])
         self.bad_photos = {self.PARIS}
         with self.assertLogs(level='WARNING'):
-            self.assertEqual(self.send_text('/random')['statusCode'], 200)
+            self.assertEqual(self.send_text('/skip')['statusCode'], 200)
         self.assertEqual(self.sent_photos(), [self.PARIS, self.ROME])
         self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
         self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': self.ROME})
@@ -440,22 +440,22 @@ class RandomPhotoTest(BotTestCase):
         self.cache([self.PARIS, self.LYON, self.NICE, self.ROME])
         self.bad_photos = {self.PARIS, self.LYON, self.NICE, self.ROME}
         with self.assertLogs(level='WARNING'):
-            self.send_text('/random')
+            self.send_text('/skip')
         self.assertEqual(self.sent_photos(), [self.PARIS, self.LYON, self.NICE])
         self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
         self.assertNotIn('123', TABLE.items)
-        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': "Couldn't send a photo, try /random again"}))
+        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': "Couldn't send a photo, try /skip again"}))
 
     def test_filter_without_photos_replies_instead_of_crashing(self):
         self.set_stored_filter('2030')
-        self.assertEqual(self.send_text('/random')['statusCode'], 200)
+        self.assertEqual(self.send_text('/skip')['statusCode'], 200)
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter 2030. Change it with /filter.'})])
 
     def test_rejecting_every_photo_left_says_no_photos(self):
         self.cache([self.PARIS])
         self.bad_photos = {self.PARIS}
         with self.assertLogs(level='WARNING'):
-            self.send_text('/random')
+            self.send_text('/skip')
         self.assertEqual(json.loads(S3.objects['123_all.json']), [])
         self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter all. Change it with /filter.'}))
 
@@ -463,7 +463,7 @@ class RandomPhotoTest(BotTestCase):
         self.cache([self.ROME])
         self.fail_methods, self.fail_code = {'sendPhoto'}, 500
         with self.assertRaises(urllib.error.HTTPError):
-            self.send_text('/random')
+            self.send_text('/skip')
         self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
 
     def test_cache_build_keeps_only_images(self):
@@ -497,7 +497,7 @@ class UnhandledUpdateTest(BotTestCase):
 
 
 class HintAndSkipTest(BotTestCase):
-    NO_PHOTO = 'No photo has been sent yet. Use /random first!'
+    NO_PHOTO = 'No photo is open. Send /skip to get one!'
 
     def open_photo(self, city, country):
         TABLE.items['123'] = {'chat_id': '123', 'city': city, 'country': country}
@@ -555,8 +555,23 @@ class HintAndSkipTest(BotTestCase):
         self.assertEqual([method for method, _ in self.calls[1:]], ['sendPhoto'])
         self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': 'Photos/2018/Italy/Rome/1.jpg'})
 
-    def test_skip_without_open_photo(self):
+    def test_skip_without_open_photo_just_sends_one(self):
         self.send_text('/skip')
+        self.assertEqual([method for method, _ in self.calls], ['sendPhoto'])
+        self.assertNotIn('123_score', TABLE.items)
+
+    def test_start_works_like_skip(self):
+        self.send_text('/start')
+        self.assertEqual([method for method, _ in self.calls], ['sendPhoto'])
+        self.setUp()
+        self.open_photo('paris', 'france')
+        self.send_text('/start')
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '⏭️ Skipped. It was Paris in France'}))
+        self.assertEqual([method for method, _ in self.calls[1:]], ['sendPhoto'])
+        self.assertEqual(TABLE.items['123_score']['skipped'], 1)
+
+    def test_random_is_no_longer_a_command(self):
+        self.send_text('/random')
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.NO_PHOTO})])
 
 
@@ -680,7 +695,7 @@ class ChooseCountryTest(BotTestCase):
 
     def test_choose_without_open_photo(self):
         self.tap('hint_choose')
-        self.assertEqual(self.last_edit()['text'], 'No photo has been sent yet. Use /random first!')
+        self.assertEqual(self.last_edit()['text'], 'No photo is open. Send /skip to get one!')
 
     def test_correct_choice_counts_as_choice_and_grows_streak(self):
         TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 2, 'city': 2}
@@ -710,7 +725,7 @@ class ChooseCountryTest(BotTestCase):
 
     def test_choice_without_open_photo(self):
         self.tap('choice:0')
-        self.assertEqual(self.last_edit()['text'], 'No photo has been sent yet. Use /random first!')
+        self.assertEqual(self.last_edit()['text'], 'No photo is open. Send /skip to get one!')
 
 
 class AutoNextTest(BotTestCase):
