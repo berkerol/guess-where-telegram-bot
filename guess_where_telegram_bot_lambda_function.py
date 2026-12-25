@@ -555,8 +555,8 @@ def check_location_guess(chat_id, text):
     send_random(chat_id)
 
 
-def allowed_chat_ids():
-    # read on every update, so a change applies to the next message; a missing or placeholder list lets nobody in
+def load_allowed_chat_ids():
+    # read once when a Lambda copy starts, like the token; a missing or placeholder list lets nobody in
     try:
         value = ssm_client.get_parameter(Name=ALLOWLIST_PARAMETER)['Parameter']['Value']
     except ClientError as error:
@@ -565,12 +565,15 @@ def allowed_chat_ids():
     return {chat.strip() for chat in value.split(',') if chat.strip()} - {'placeholder'}
 
 
+ALLOWED_CHAT_IDS = load_allowed_chat_ids()
+
+
 def turned_away(body, chat_id):
     # the photos are private: other chats only learn their id, to send to the owner
     callback_query = body.get('callback_query')
     if callback_query:
         chat_id = (callback_query.get('message') or {}).get('chat', {}).get('id') or callback_query.get('from', {}).get('id', '')
-    if chat_id == '' or str(chat_id) in allowed_chat_ids():
+    if chat_id == '' or str(chat_id) in ALLOWED_CHAT_IDS:
         return False
     text = f'This bot is private. Send this id to the owner: {chat_id}'
     if callback_query:

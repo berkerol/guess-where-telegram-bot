@@ -74,6 +74,7 @@ ALLOWLIST = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
 SSM_VALUES = {
     '/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN': 'TEST_TOKEN',
     '/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN': 'TEST_SECRET',
+    ALLOWLIST: '123,456',  # read once at import, like the token
 }
 
 
@@ -114,7 +115,6 @@ class BotTestCase(unittest.TestCase):
     def setUp(self):
         S3.__init__()
         TABLE.__init__()
-        SSM_VALUES[ALLOWLIST] = '123,456'
         self.calls, self.fail_methods, self.fail_code, self.bad_photos = [], set(), 400, set()
 
         def fake_urlopen(request):
@@ -509,26 +509,24 @@ class AllowlistTest(BotTestCase):
                                     'message': {'message_id': 77, 'chat': {'id': 789}}})
         self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': self.private(789)})])
 
-    def test_list_changes_apply_on_the_next_message(self):
-        SSM_VALUES[ALLOWLIST] = '123'
-        self.update(message={'chat': {'id': 456}, 'text': '/skip'})
-        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 456, 'text': self.private(456)}))
-        SSM_VALUES[ALLOWLIST] = ' 123 , 456 '
-        self.update(message={'chat': {'id': 456}, 'text': '/skip'})
+    def test_list_is_read_once_not_per_message(self):
+        with mock.patch.dict(SSM_VALUES, clear=False) as values:
+            del values[ALLOWLIST]  # a per-message read would now find no list and turn everyone away
+            self.send_text('/skip')
         self.assertEqual(self.calls[-1][0], 'sendPhoto')
 
-    def test_missing_or_placeholder_list_lets_nobody_in(self):
-        for value in (None, 'placeholder', ''):
-            with self.subTest(value=value):
-                self.setUp()
-                if value is None:
-                    del SSM_VALUES[ALLOWLIST]
-                    with self.assertLogs(level='ERROR'):
-                        self.send_text('/skip')
-                else:
-                    SSM_VALUES[ALLOWLIST] = value
-                    self.send_text('/skip')
-                self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.private(123)})])
+    def test_list_parsing(self):
+        for value, expected in ((' 123 , 456 ', {'123', '456'}), ('placeholder', set()), ('', set())):
+            with self.subTest(value=value), mock.patch.dict(SSM_VALUES, {ALLOWLIST: value}):
+                self.assertEqual(bot.load_allowed_chat_ids(), expected)
+
+    def test_missing_list_lets_nobody_in(self):
+        with mock.patch.dict(SSM_VALUES, clear=False) as values, self.assertLogs(level='ERROR'):
+            del values[ALLOWLIST]
+            self.assertEqual(bot.load_allowed_chat_ids(), set())
+        with mock.patch.object(bot, 'ALLOWED_CHAT_IDS', set()):
+            self.send_text('/skip')
+        self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.private(123)})])
 
     def test_updates_without_a_chat_are_still_ignored(self):
         self.assertEqual(self.update(my_chat_member={'chat': {'id': 789}, 'new_chat_member': {'status': 'kicked'}})['statusCode'], 200)
