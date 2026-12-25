@@ -75,11 +75,12 @@ It is using the following AWS services.
 * **DynamoDB** to store each chat's current photo, filter, score and payments
 * **S3** to store the photos, and a cached list of photos per filter in `cache/{filter}.json` (the `all` list also carries the photo totals for the filter menus)
 * **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN`, `ALLOWED_CHAT_IDS` and `OWNER_CHAT_ID`
-* **CloudWatch** to store the logs
+* **CloudWatch** to store the logs, with an alarm that emails when the function keeps failing
+* **AWS Budgets** to email when the month's cost passes $2 (a normal month is about $1)
 
 ### Prerequisites
 
-AWS services need to be set up with Terraform using `main.tf`.
+AWS services need to be set up with Terraform using `main.tf`. Put the email for the error alarm and the budget alert in `terraform.tfvars` (gitignored) as `alert_email = "you@example.com"`, and click the confirmation link AWS sends to it.
 
 Telegram webhook needs to be set with a secret token, so the function only accepts requests that come from Telegram (all others get `403`). Set a random secret, then register the webhook with it (nothing secret is printed):
 
