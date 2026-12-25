@@ -190,10 +190,12 @@ def stored_filter(chat_id):
 
 def send_filter_menu(chat_id):
     current = stored_filter(chat_id)
+    dirs = list_top_level_dirs()
+    years = split_filter(current)[0]
     call_telegram('sendMessage', {
         'chat_id': chat_id,
         'text': f'Current filter: {current}',
-        'reply_markup': filter_keyboard(list_top_level_dirs(), set(split_filter(current)[0]))
+        'reply_markup': filter_keyboard(dirs, set(dirs) if years == ['all'] else set(years))
     })
 
 
@@ -249,6 +251,11 @@ def read_toggles(message, prefix):
     return names, {n for n, b in zip(names, buttons) if b['text'].startswith(TICK)}
 
 
+def years_filter(dirs, ticked):
+    # every year ticked (or none, for Countries ▸) means all, which also reuses the existing 'all' cache
+    return 'all' if not ticked or ticked == set(dirs) else ' '.join(d for d in dirs if d in ticked)
+
+
 def apply_menu_filter(target, new_filter):
     summary = save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
     try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter} ({summary})'})
@@ -269,15 +276,18 @@ def handle_filter_callback(callback_query):
     if data.startswith(CB_TOGGLE):
         ticked ^= {data.removeprefix(CB_TOGGLE)}
         try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(dirs, ticked)})
+    elif data == CB_ALL:
+        # ticks every year, or unticks them all; Done or Countries ▸ then applies it
+        ticked = set() if ticked == set(dirs) else set(dirs)
+        try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(dirs, ticked)})
     elif data == CB_COUNTRIES:
-        years = [d for d in dirs if d in ticked]
-        countries = list_countries(years or dirs)
+        countries = list_countries([d for d in dirs if d in ticked] or dirs)
         current = split_filter(stored_filter(target['chat_id']))[1]
         # the years ride along in the text, so the country screen needs no stored state
-        try_call_telegram('editMessageText', {**target, 'text': COUNTRY_PAGE + (' '.join(years) or 'all'),
+        try_call_telegram('editMessageText', {**target, 'text': COUNTRY_PAGE + years_filter(dirs, ticked),
                                               'reply_markup': country_keyboard(countries, {c for c in countries if c.lower() in current})})
-    elif data in (CB_DONE, CB_ALL):
-        apply_menu_filter(target, 'all' if data == CB_ALL else ' '.join(d for d in dirs if d in ticked))
+    elif data == CB_DONE:
+        apply_menu_filter(target, years_filter(dirs, ticked))
 
 
 def handle_country_callback(callback_query):
