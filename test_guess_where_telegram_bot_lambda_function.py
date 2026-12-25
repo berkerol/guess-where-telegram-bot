@@ -639,13 +639,22 @@ class PaymentTest(BotTestCase):
         self.send('/skip')
         self.assertEqual((self.methods(), self.access()['credits']), (['sendPhoto'], 0))
         self.send('rome')  # the open photo was paid for
-        self.assertEqual(self.texts_sent(), ['✅ Correct!', bot.OUT_OF_PHOTOS_TEXT])
+        self.assertEqual(self.texts_sent(), ['✅ Correct!', "You've used all your pack photos and today's 3 free photos. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT])
         self.assertEqual(self.methods().count('sendPhoto'), 1)
 
     def test_out_of_photos_repeats_the_prices_and_terms(self):
         self.assertEqual(bot.OUT_OF_PHOTOS_TEXT.splitlines(), ["You've used today's 3 free photos. Come back tomorrow, or get more now:",
                                                                '⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.',
                                                                'By paying you agree to the /terms.'])
+
+    def test_out_of_photos_message_says_what_ran_out(self):
+        for fields, expected in (({}, bot.OUT_OF_PHOTOS_TEXT), ({'credits': 0}, "You've used all your pack photos and today's 3 free photos. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT),
+                                 ({'subscribed_until': int(time.time()) - 1, 'credits': 0}, "Your month has ended and today's 3 free photos are used. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT)):
+            with self.subTest(fields=fields):
+                self.setUp()
+                self.used_up(**fields)
+                self.send('/skip')
+                self.assertEqual(self.texts_sent(), [expected])
 
     def test_a_rejected_photo_uses_no_photo(self):
         self.used_up(credits=2)
@@ -675,7 +684,7 @@ class PaymentTest(BotTestCase):
     def test_expired_month_without_photos_gets_the_offer(self):
         self.used_up(subscribed_until=int(time.time()) - 1, credits=0)
         self.send('/skip')
-        self.assertEqual(self.texts_sent(), [bot.OUT_OF_PHOTOS_TEXT])
+        self.assertEqual(self.texts_sent(), ["Your month has ended and today's 3 free photos are used. Come back tomorrow, or get more now:\n" + bot.PRICES_TEXT])
         self.assertNotIn('sendPhoto', self.methods())
 
     def test_new_player_gets_3_free_photos_a_day(self):

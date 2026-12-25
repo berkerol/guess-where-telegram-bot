@@ -50,6 +50,8 @@ PRICES_TEXT = ('⭐ 500 a month for unlimited photos (renews until you cancel), 
                'By paying you agree to the /terms.')
 FREE_PHOTOS_PER_DAY = 3  # for chats without a month, reset at midnight UTC
 OUT_OF_PHOTOS_TEXT = f"You've used today's {FREE_PHOTOS_PER_DAY} free photos. Come back tomorrow, or get more now:\n" + PRICES_TEXT
+PACK_USED_UP_TEXT = f"You've used all your pack photos and today's {FREE_PHOTOS_PER_DAY} free photos. Come back tomorrow, or get more now:\n" + PRICES_TEXT
+MONTH_ENDED_TEXT = f"Your month has ended and today's {FREE_PHOTOS_PER_DAY} free photos are used. Come back tomorrow, or get more now:\n" + PRICES_TEXT
 PRICE_CHANGED_TEXT = 'This offer has changed. Send /start to see the current one.'
 TERMS_TEXT = (
     'Terms\n'
@@ -294,7 +296,7 @@ def send_photo(chat_id, file_key):
 
 def send_random_photo(chat_id, set_filter: str):
     if not can_get_photo(chat_id):
-        send_offer(chat_id, OUT_OF_PHOTOS_TEXT)
+        send_offer(chat_id, out_of_photos_text(chat_id))
         return
     files, _ = get_files(set_filter)
     total = len(files)
@@ -663,6 +665,16 @@ def invoice_link(payload):
     return INVOICE_LINKS[payload]
 
 
+def out_of_photos_text(chat_id):
+    # says what ran out: a month leaves its end date, a pack its photo count at 0
+    access = paid_access(chat_id)
+    if 'subscribed_until' in access:
+        return MONTH_ENDED_TEXT
+    if 'credits' in access:
+        return PACK_USED_UP_TEXT
+    return OUT_OF_PHOTOS_TEXT
+
+
 def send_offer(chat_id, text):
     buttons = [{'text': f"⭐ {stars} · {'1 month, unlimited' if payload == 'month' else payload.removeprefix('photos:') + ' photos'}",
                 'url': invoice_link(payload)} for payload, stars in PRODUCTS.items()]
@@ -794,7 +806,7 @@ def turned_away(body, chat_id, text):
         return False
     if callback_query:
         answer_callback(callback_query)
-    send_offer(chat_id, OUT_OF_PHOTOS_TEXT)
+    send_offer(chat_id, out_of_photos_text(chat_id))
     return True
 
 
