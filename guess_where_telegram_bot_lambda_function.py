@@ -33,6 +33,7 @@ CB_DONE = 'filter_done'
 BUTTONS_PER_ROW = 3
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
+GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 
 
 def get_files(chat_id, set_filter: str, before_build=None):
@@ -240,15 +241,15 @@ def lambda_handler(event, context):  # pylint: disable=W0613
             'body': json.dumps('Forbidden')
         }
     body = json.loads(event.get('body', '{}'))
-    chat_id = body.get('message', {}).get('chat', {}).get('id', '')
-    text = body.get('message', {}).get('text', '')
-    if 'callback_query' not in body and (chat_id == '' or text == ''):
-        return {
-            'statusCode': 400,
-            'body': json.dumps('body.message.chat.id or body.message.text is missing!')
-        }
+    message = body.get('message', {})
+    chat_id = message.get('chat', {}).get('id', '')
+    text = message.get('text', '')
     if 'callback_query' in body:
         handle_filter_callback(body['callback_query'])
+    elif chat_id == '' or text == '':
+        # edited messages, status updates, other media: still answered with 200, or Telegram keeps resending them
+        if chat_id != '' and any(key in message for key in GUESS_LIKE_MEDIA):
+            send_telegram_message(chat_id, 'Send your guess as text')
     elif text == '/random':
         set_filter = table.get_item(Key={'chat_id': f'{chat_id}_filter'})
         if 'Item' in set_filter:
