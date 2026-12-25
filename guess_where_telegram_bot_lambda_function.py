@@ -676,8 +676,54 @@ def tell_owner(payer, chat_id, payment, what, renewal):
         return
     who = f"@{payer['username']}" if payer.get('username') else payer.get('first_name', 'someone')
     kind = '⭐ Renewal' if renewal else '⭐ New payment'
-    try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"{kind}: {payment['total_amount']} Stars for {what} from {who} ({chat_id}). "
-                                                                        f"Charge id: {payment['telegram_payment_charge_id']}"})
+    try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"{kind}: {payment['total_amount']} Stars for {what} from {who} ({chat_id}).\n"
+                                                                        f"Refund: /refund {chat_id} {payment['telegram_payment_charge_id']}"})
+
+
+def telegram_error(error):
+    # Telegram explains a refusal in the body, e.g. "CHARGE_ALREADY_REFUNDED"
+    try:
+        return json.loads(error.read()).get('description', error.reason)
+    except (AttributeError, OSError, ValueError):
+        return error.reason
+
+
+def refund_payment(text):
+    # owner only: /refund <chat id> <charge id>, as the payment notice offers it; returns the reply for the owner
+    parts = text.split()
+    try:
+        chat_id, charge_id = int(parts[1]), parts[2]
+    except (IndexError, ValueError):
+        return 'Usage: /refund <chat id> <charge id>'
+    if len(parts) != 3:
+        return 'Usage: /refund <chat id> <charge id>'
+    access = paid_access(chat_id)
+    payment = next((p for p in access.get('payments', []) if p['charge_id'] == charge_id), None)
+    if payment is None:
+        return f'No payment {charge_id} for chat {chat_id}.'
+    if payment.get('refunded'):
+        return f'Payment {charge_id} was already refunded.'
+    try:
+        call_telegram('refundStarPayment', {'user_id': chat_id, 'telegram_payment_charge_id': charge_id})
+    except urllib.error.HTTPError as error:
+        return f"Telegram didn't refund {charge_id}: {telegram_error(error)}"
+    payment['refunded'] = True
+    stars, payload = int(payment['stars']), payment['payload']
+    if payload == 'month':
+        # the refund may already have stopped it, so a failure here is fine
+        try_call_telegram('editUserStarSubscription', {'user_id': chat_id, 'telegram_payment_charge_id': charge_id, 'is_canceled': True})
+        access['subscribed_until'] = int(time.time())
+        result = "The month ended and won't renew."
+    elif payload.startswith('photos:'):
+        photos = int(payload.removeprefix('photos:'))
+        taken = min(photos, int(access.get('credits', 0)))
+        access['credits'] = int(access.get('credits', 0)) - taken
+        result = f'Took back {taken} of {photos} photos.'
+    else:
+        result = 'There was nothing to take back.'
+    table.put_item(Item=access)
+    try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': f'Your payment of {stars} Stars was refunded.'})
+    return f'✅ Refunded {stars} Stars to {chat_id}. {result}'
 
 
 def record_payment(chat_id, payment, payer):
@@ -745,6 +791,9 @@ def handled_payment(body, message, chat_id):
         return True
     if 'successful_payment' in message:
         record_payment(chat_id, message['successful_payment'], message.get('from', {}))
+        return True
+    if OWNER_CHAT_ID is not None and chat_id == OWNER_CHAT_ID and message.get('text', '').split()[:1] == ['/refund']:
+        send_telegram_message(chat_id, refund_payment(message['text']))
         return True
     return False
 

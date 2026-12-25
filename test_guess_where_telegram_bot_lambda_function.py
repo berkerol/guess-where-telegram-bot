@@ -670,11 +670,11 @@ class PaymentTest(BotTestCase):
     def test_owner_is_told_about_each_payment(self):
         expiry = int(time.time()) + self.MONTH
         for args, extra, expected in (
-                (('photos:10', 20), {}, '⭐ New payment: 20 Stars for 10 photos from @stranger (789). Charge id: charge-photos:10'),
+                (('photos:10', 20), {}, '⭐ New payment: 20 Stars for 10 photos from @stranger (789).\nRefund: /refund 789 charge-photos:10'),
                 (('month', 500), {'is_recurring': True, 'is_first_recurring': True, 'subscription_expiration_date': expiry},
-                 '⭐ New payment: 500 Stars for 1 month from @stranger (789). Charge id: charge-month'),
+                 '⭐ New payment: 500 Stars for 1 month from @stranger (789).\nRefund: /refund 789 charge-month'),
                 (('month', 500), {'is_recurring': True, 'subscription_expiration_date': expiry},
-                 '⭐ Renewal: 500 Stars for 1 month from @stranger (789). Charge id: charge-month')):
+                 '⭐ Renewal: 500 Stars for 1 month from @stranger (789).\nRefund: /refund 789 charge-month')):
             with self.subTest(args=args, extra=extra):
                 self.setUp()
                 self.pay(*args, **extra)
@@ -683,7 +683,7 @@ class PaymentTest(BotTestCase):
     def test_owner_notice_names_payers_without_a_username(self):
         self.update(message={'chat': {'id': 789}, 'from': {'id': 789, 'first_name': 'Ana'}, 'successful_payment': {
             'currency': 'XTR', 'total_amount': 10, 'invoice_payload': 'photos:5', 'telegram_payment_charge_id': 'c1', 'provider_payment_charge_id': ''}})
-        self.assertIn(('sendMessage', {'chat_id': 555, 'text': '⭐ New payment: 10 Stars for 5 photos from Ana (789). Charge id: c1'}), self.calls)
+        self.assertIn(('sendMessage', {'chat_id': 555, 'text': '⭐ New payment: 10 Stars for 5 photos from Ana (789).\nRefund: /refund 789 c1'}), self.calls)
 
     def test_without_an_owner_payments_work_without_a_notice(self):
         with mock.patch.object(bot, 'OWNER_CHAT_ID', None):
@@ -698,6 +698,56 @@ class PaymentTest(BotTestCase):
         with mock.patch.dict(SSM_VALUES, clear=False) as values, self.assertLogs(level='WARNING'):
             del values['/guess-where-telegram-bot/OWNER_CHAT_ID']
             self.assertIsNone(bot.load_owner_chat_id())
+
+    PACK = {'charge_id': 'c-pack', 'payload': 'photos:10', 'stars': 20, 'paid_at': 1}
+    MONTH_PAID = {'charge_id': 'c-month', 'payload': 'month', 'stars': 500, 'paid_at': 1}
+
+    def refund(self, args, chat=555):
+        return self.update(message={'chat': {'id': chat}, 'text': f'/refund {args}'.strip()})
+
+    def owner_replies(self):
+        return [payload['text'] for method, payload in self.calls if method == 'sendMessage' and payload['chat_id'] == 555]
+
+    def test_owner_refunds_a_pack_and_takes_its_photos_back(self):
+        self.give(credits=7, payments=[dict(self.PACK)])
+        self.refund('789 c-pack')
+        self.assertIn(('refundStarPayment', {'user_id': 789, 'telegram_payment_charge_id': 'c-pack'}), self.calls)
+        self.assertIn(('sendMessage', {'chat_id': 789, 'text': 'Your payment of 20 Stars was refunded.'}), self.calls)
+        self.assertEqual(self.owner_replies(), ['✅ Refunded 20 Stars to 789. Took back 7 of 10 photos.'])
+        self.assertEqual((self.access()['credits'], self.access()['payments'][0]['refunded']), (0, True))
+
+    def test_owner_refunds_a_month_and_ends_it(self):
+        self.give(subscribed_until=int(time.time()) + 1000, payments=[dict(self.MONTH_PAID)])
+        self.refund('789 c-month')
+        self.assertIn(('refundStarPayment', {'user_id': 789, 'telegram_payment_charge_id': 'c-month'}), self.calls)
+        self.assertIn(('editUserStarSubscription', {'user_id': 789, 'telegram_payment_charge_id': 'c-month', 'is_canceled': True}), self.calls)
+        self.assertEqual(self.owner_replies(), ["✅ Refunded 500 Stars to 789. The month ended and won't renew."])
+        self.assertLessEqual(self.access()['subscribed_until'], time.time())
+
+    def test_refund_problems_change_nothing(self):
+        refunded = dict(self.PACK, refunded=True)
+        for args, payments, fail, expected in (
+                ('789 nope', [self.PACK], set(), 'No payment nope for chat 789.'),
+                ('789 c-pack', [refunded], set(), 'Payment c-pack was already refunded.'),
+                ('', [self.PACK], set(), 'Usage: /refund <chat id> <charge id>'),
+                ('789', [self.PACK], set(), 'Usage: /refund <chat id> <charge id>'),
+                ('x c-pack', [self.PACK], set(), 'Usage: /refund <chat id> <charge id>'),
+                ('789 c-pack', [self.PACK], {'refundStarPayment'}, "Telegram didn't refund c-pack: Error")):
+            with self.subTest(args=args, fail=fail):
+                self.setUp()
+                self.give(credits=7, payments=[dict(p) for p in payments])
+                before = json.dumps(self.access(), sort_keys=True)
+                self.fail_methods = fail
+                self.refund(args)
+                self.assertEqual(self.owner_replies(), [expected])
+                self.assertEqual(json.dumps(self.access(), sort_keys=True), before)
+                self.assertNotIn(789, [payload['chat_id'] for method, payload in self.calls if method == 'sendMessage'])
+
+    def test_only_the_owner_can_refund(self):
+        self.give(credits=7, payments=[dict(self.PACK)])
+        self.refund('789 c-pack', chat=123)
+        self.assertNotIn('refundStarPayment', self.methods())
+        self.assertEqual(self.access()['credits'], 7)
 
     def test_allowlisted_chats_play_free(self):
         self.send('/skip', chat=123)
