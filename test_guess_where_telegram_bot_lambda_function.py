@@ -630,6 +630,11 @@ class PaymentTest(BotTestCase):
         self.assertEqual(self.texts_sent(), ['✅ Correct!', bot.OUT_OF_PHOTOS_TEXT])
         self.assertEqual(self.methods().count('sendPhoto'), 1)
 
+    def test_out_of_photos_repeats_the_prices_and_terms(self):
+        self.assertEqual(bot.OUT_OF_PHOTOS_TEXT.splitlines(), ["You've used all your photos. Get more to keep playing:"] + bot.OFFER_TEXT.splitlines()[1:])
+        self.assertEqual(bot.OFFER_TEXT.splitlines()[1:], ['⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.',
+                                                          'By paying you agree to the /terms.'])
+
     def test_a_rejected_photo_uses_no_photo(self):
         self.give(credits=2)
         S3.objects['cache/all.json'] = json.dumps(['Photos/2018/France/Paris/2.jpg', 'Photos/2018/Italy/Rome/1.jpg']).encode()
