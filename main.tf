@@ -102,7 +102,8 @@ resource "aws_lambda_function" "lambda_function" {
   }
 
   lifecycle {
-    ignore_changes = [filename]
+    # CI deploys the code; the README's allowlist refresh edits the description to start fresh copies
+    ignore_changes = [filename, description]
   }
 }
 
