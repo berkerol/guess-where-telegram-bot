@@ -569,15 +569,16 @@ class PaymentTest(BotTestCase):
         self.send('/skip')
         links = [payload for method, payload in self.calls if method == 'createInvoiceLink']
         self.assertEqual([(p['payload'], p['prices'][0]['amount'], p.get('subscription_period')) for p in links],
-                         [('month', 500, 2592000), ('photos:5', 25, None), ('photos:10', 50, None), ('photos:50', 250, None), ('photos:100', 500, None)])
+                         [('month', 500, 2592000), ('photos:5', 10, None), ('photos:10', 20, None), ('photos:50', 100, None), ('photos:100', 200, None)])
         self.assertTrue(all(p['currency'] == 'XTR' and p['provider_token'] == '' and len(p['prices']) == 1 for p in links))
         self.assertTrue(all(1 <= len(p['title']) <= 32 and 1 <= len(p['description']) <= 255 for p in links))  # Telegram's limits
         method, payload = self.calls[-1]
         self.assertEqual((method, payload['chat_id'], payload['text']), ('sendMessage', 789, bot.OFFER_TEXT))
         self.assertEqual([[(b['text'], b['url']) for b in row] for row in payload['reply_markup']['inline_keyboard']], [
             [('⭐ 500 · 1 month, unlimited', 'https://t.me/$invoice-month')],
-            [('⭐ 25 · 5 photos', 'https://t.me/$invoice-photos:5'), ('⭐ 50 · 10 photos', 'https://t.me/$invoice-photos:10')],
-            [('⭐ 250 · 50 photos', 'https://t.me/$invoice-photos:50'), ('⭐ 500 · 100 photos', 'https://t.me/$invoice-photos:100')]])
+            [('⭐ 10 · 5 photos', 'https://t.me/$invoice-photos:5'), ('⭐ 20 · 10 photos', 'https://t.me/$invoice-photos:10')],
+            [('⭐ 100 · 50 photos', 'https://t.me/$invoice-photos:50'), ('⭐ 200 · 100 photos', 'https://t.me/$invoice-photos:100')]])
+        self.assertIn('⭐ 2 per photo', bot.OFFER_TEXT)
         self.assertEqual(TABLE.puts, [])
         self.assertNotIn('sendPhoto', self.methods())
 
@@ -603,7 +604,7 @@ class PaymentTest(BotTestCase):
         self.assertIn("Telegram support can't help", text)
 
     def test_pre_checkout_accepts_only_known_products_at_their_price(self):
-        for payload, amount, currency, ok in (('photos:5', 25, 'XTR', True), ('month', 500, 'XTR', True), ('photos:5', 5, 'XTR', False),
+        for payload, amount, currency, ok in (('photos:5', 10, 'XTR', True), ('month', 500, 'XTR', True), ('photos:5', 25, 'XTR', False),
                                               ('photos:7', 35, 'XTR', False), ('month', 500, 'EUR', False)):
             with self.subTest(payload=payload, amount=amount, currency=currency):
                 self.setUp()
@@ -615,11 +616,11 @@ class PaymentTest(BotTestCase):
                 self.assertEqual(self.calls, [('answerPreCheckoutQuery', expected)])
 
     def test_pack_payment_adds_photos_and_starts_the_game(self):
-        self.pay('photos:10', 50)
+        self.pay('photos:10', 20)
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 789, 'text': '⭐ Thanks! 10 photos added.'}))
         self.assertEqual(self.methods()[-1], 'sendPhoto')
         self.assertEqual(self.access()['credits'], 9)  # the first photo used one
-        self.assertEqual(self.access()['payments'], [{'charge_id': 'charge-photos:10', 'payload': 'photos:10', 'stars': 50, 'paid_at': mock.ANY}])
+        self.assertEqual(self.access()['payments'], [{'charge_id': 'charge-photos:10', 'payload': 'photos:10', 'stars': 20, 'paid_at': mock.ANY}])
 
     def test_photos_count_down_and_the_last_one_can_still_be_answered(self):
         self.give(credits=1)

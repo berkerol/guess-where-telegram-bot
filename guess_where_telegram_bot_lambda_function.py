@@ -42,10 +42,11 @@ TOTALS_METADATA = 'photo-counts'
 ALLOWLIST_PARAMETER = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
 SUPPORT_CONTACT = '@berk_erol'  # shown by /paysupport
 SUBSCRIPTION_SECONDS = 2592000  # Telegram only allows 30-day Star subscriptions
-PRODUCTS = {'month': 500, 'photos:5': 25, 'photos:10': 50, 'photos:50': 250, 'photos:100': 500}  # invoice payload: price in Stars
+# invoice payload: price in Stars; at 2 per photo the month pays off from 250 photos, so packs suit casual players
+PRODUCTS = {'month': 500, 'photos:5': 10, 'photos:10': 20, 'photos:50': 100, 'photos:100': 200}
 INVOICE_LINKS = {}  # payload: invoice link, created once per Lambda copy
 OFFER_TEXT = ('Guess Where is a paid game: guess the city or country of travel photos.\n'
-              '⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 5 per photo.\n'
+              '⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.\n'
               'By paying you agree to the /terms.')
 OUT_OF_PHOTOS_TEXT = "You've used all your photos. Get more to keep playing (by paying you agree to the /terms):"
 PRICE_CHANGED_TEXT = 'This offer has changed. Send /start to see the current one.'
