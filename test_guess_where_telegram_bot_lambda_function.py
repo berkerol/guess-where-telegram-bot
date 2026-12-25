@@ -70,11 +70,24 @@ class FakeTable:
 
 # The module under test calls SSM and reads env vars at import time, so fakes go in first.
 S3, TABLE = FakeS3(), FakeTable()
+ALLOWLIST = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
 SSM_VALUES = {
     '/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN': 'TEST_TOKEN',
     '/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN': 'TEST_SECRET',
 }
-_ssm = types.SimpleNamespace(get_parameter=lambda **kw: {'Parameter': {'Value': SSM_VALUES[kw['Name']]}})
+
+
+class ParameterNotFound(ClientError):
+    pass
+
+
+def _get_parameter(Name, WithDecryption=False):
+    if Name not in SSM_VALUES:
+        raise ParameterNotFound()
+    return {'Parameter': {'Value': SSM_VALUES[Name]}}
+
+
+_ssm = types.SimpleNamespace(get_parameter=_get_parameter)
 _boto3 = types.ModuleType('boto3')
 _boto3.client = lambda service, *a, **k: S3 if service == 's3' else _ssm
 _boto3.resource = lambda *a, **k: types.SimpleNamespace(Table=lambda name: TABLE)
@@ -101,6 +114,7 @@ class BotTestCase(unittest.TestCase):
     def setUp(self):
         S3.__init__()
         TABLE.__init__()
+        SSM_VALUES[ALLOWLIST] = '123,456'
         self.calls, self.fail_methods, self.fail_code, self.bad_photos = [], set(), 400, set()
 
         def fake_urlopen(request):
@@ -476,6 +490,49 @@ class PhotoTotalsTest(BotTestCase):
         self.send_text('/filter')
         self.assertEqual(json.loads(S3.metadata['cache/all.json']['photo-counts']), {'2018': {'Italy': 1}})
         self.assertEqual(texts(self.calls[1][1]['reply_markup'])[0], ['✅ 2018 (1)'])
+
+
+class AllowlistTest(BotTestCase):
+    def private(self, chat_id):
+        return f'This bot is private. Send this id to the owner: {chat_id}'
+
+    def test_other_chats_get_their_id_and_nothing_else(self):
+        for message in ({'text': '/skip'}, {'text': 'rome'}, {'text': '/filter'}, {'sticker': {'file_id': 'x'}}):
+            with self.subTest(message=message):
+                self.setUp()
+                self.assertEqual(self.update(message={'chat': {'id': 789}, **message})['statusCode'], 200)
+                self.assertEqual(self.calls, [('sendMessage', {'chat_id': 789, 'text': self.private(789)})])
+                self.assertEqual((TABLE.puts, S3.puts), ([], []))
+
+    def test_other_chats_button_taps_get_the_same_answer(self):
+        self.update(callback_query={'id': 'cb1', 'data': 'hint_city', 'from': {'id': 789},
+                                    'message': {'message_id': 77, 'chat': {'id': 789}}})
+        self.assertEqual(self.calls, [('answerCallbackQuery', {'callback_query_id': 'cb1', 'text': self.private(789)})])
+
+    def test_list_changes_apply_on_the_next_message(self):
+        SSM_VALUES[ALLOWLIST] = '123'
+        self.update(message={'chat': {'id': 456}, 'text': '/skip'})
+        self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 456, 'text': self.private(456)}))
+        SSM_VALUES[ALLOWLIST] = ' 123 , 456 '
+        self.update(message={'chat': {'id': 456}, 'text': '/skip'})
+        self.assertEqual(self.calls[-1][0], 'sendPhoto')
+
+    def test_missing_or_placeholder_list_lets_nobody_in(self):
+        for value in (None, 'placeholder', ''):
+            with self.subTest(value=value):
+                self.setUp()
+                if value is None:
+                    del SSM_VALUES[ALLOWLIST]
+                    with self.assertLogs(level='ERROR'):
+                        self.send_text('/skip')
+                else:
+                    SSM_VALUES[ALLOWLIST] = value
+                    self.send_text('/skip')
+                self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': self.private(123)})])
+
+    def test_updates_without_a_chat_are_still_ignored(self):
+        self.assertEqual(self.update(my_chat_member={'chat': {'id': 789}, 'new_chat_member': {'status': 'kicked'}})['statusCode'], 200)
+        self.assertEqual(self.calls, [])
 
 
 class WebhookSecretTest(BotTestCase):

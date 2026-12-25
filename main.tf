@@ -68,7 +68,7 @@ resource "aws_iam_role_policy" "ssm_parameter_access" {
 data "aws_iam_policy_document" "ssm_get_parameter_policy" {
   statement {
     actions   = ["ssm:GetParameter"]
-    resources = [aws_ssm_parameter.ssm_parameter.arn, aws_ssm_parameter.webhook_secret_token.arn]
+    resources = [aws_ssm_parameter.ssm_parameter.arn, aws_ssm_parameter.webhook_secret_token.arn, aws_ssm_parameter.allowed_chat_ids.arn]
     sid       = "GetParameterFromParameterStore"
   }
   statement {
@@ -139,6 +139,17 @@ resource "aws_ssm_parameter" "ssm_parameter" {
 resource "aws_ssm_parameter" "webhook_secret_token" {
   name  = "/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN"
   type  = "SecureString"
+  value = "placeholder"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
+# chat ids that may use the bot, comma-separated; the placeholder lets nobody in
+resource "aws_ssm_parameter" "allowed_chat_ids" {
+  name  = "/guess-where-telegram-bot/ALLOWED_CHAT_IDS"
+  type  = "StringList"
   value = "placeholder"
 
   lifecycle {

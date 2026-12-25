@@ -38,6 +38,7 @@ CB_ALL_COUNTRIES = 'filter_all_countries'
 CB_COUNTRIES_DONE = 'filter_countries_done'
 COUNTRY_PAGE = 'Pick countries for years: '
 TOTALS_METADATA = 'photo-counts'
+ALLOWLIST_PARAMETER = '/guess-where-telegram-bot/ALLOWED_CHAT_IDS'
 BUTTONS_PER_ROW = 2  # labels carry photo counts, so 3 per row would get cut off on a phone
 PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
@@ -554,6 +555,31 @@ def check_location_guess(chat_id, text):
     send_random(chat_id)
 
 
+def allowed_chat_ids():
+    # read on every update, so a change applies to the next message; a missing or placeholder list lets nobody in
+    try:
+        value = ssm_client.get_parameter(Name=ALLOWLIST_PARAMETER)['Parameter']['Value']
+    except ClientError as error:
+        logger.error('Cannot read %s, so nobody is let in: %s', ALLOWLIST_PARAMETER, error)
+        return set()
+    return {chat.strip() for chat in value.split(',') if chat.strip()} - {'placeholder'}
+
+
+def turned_away(body, chat_id):
+    # the photos are private: other chats only learn their id, to send to the owner
+    callback_query = body.get('callback_query')
+    if callback_query:
+        chat_id = (callback_query.get('message') or {}).get('chat', {}).get('id') or callback_query.get('from', {}).get('id', '')
+    if chat_id == '' or str(chat_id) in allowed_chat_ids():
+        return False
+    text = f'This bot is private. Send this id to the owner: {chat_id}'
+    if callback_query:
+        answer_callback(callback_query, text)
+    else:
+        try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': text})
+    return True
+
+
 def is_from_telegram(event):
     # Terraform creates the parameter with this value and the repo is public, so it must never count as a secret
     if WEBHOOK_SECRET_TOKEN == 'placeholder':
@@ -583,6 +609,8 @@ def lambda_handler(event, context):  # pylint: disable=W0613
     message = body.get('message', {})
     chat_id = message.get('chat', {}).get('id', '')
     text = message.get('text', '')
+    if turned_away(body, chat_id):
+        return {'statusCode': 200, 'body': json.dumps('Chat is not allowed')}
     command = COMMANDS.get(text.replace('\ufe0f', ''))
     if 'callback_query' in body:
         handle_callback(body['callback_query'])
