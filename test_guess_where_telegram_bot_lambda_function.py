@@ -133,21 +133,21 @@ class BotTestCase(unittest.TestCase):
 
     def cache_all(self):
         # an 'all' cache without stored totals, like one built before them: the filter menus count from its list
-        S3.objects['123_all.json'] = json.dumps(S3.photos).encode()
+        S3.objects['cache/all.json'] = json.dumps(S3.photos).encode()
 
 
 class TypedFilterTest(BotTestCase):
     def test_typed_filter_building_cache_shows_progress_then_edits_it(self):
         self.send_text('/filter 2018/Switzerland')
         self.assertEqual(TABLE.items['123_filter']['filter'], '2018/Switzerland')
-        self.assertEqual(S3.puts, ['123_2018/Switzerland.json'])
+        self.assertEqual(S3.puts, ['cache/2018/Switzerland.json'])
         self.assertEqual(self.calls[:2], [
             ('sendMessage', {'chat_id': 123, 'text': '⏳ Setting filter to 2018/Switzerland…'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 55, 'text': 'Filter is set to 2018/Switzerland (0 photos, scanned in 19.8 s)'}),
         ])
 
     def test_typed_filter_with_existing_cache_replies_once(self):  # safety net: passes before and after
-        S3.objects['123_2018.json'] = b'["Photos/2018/Italy/Rome/1.jpg"]'
+        S3.objects['cache/2018.json'] = b'["Photos/2018/Italy/Rome/1.jpg"]'
         self.send_text('/filter 2018')
         self.assertEqual(S3.puts, [])
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': 'Filter is set to 2018 (1 photo, cached on 25 Dec 2026)'}))
@@ -159,8 +159,23 @@ class TypedFilterTest(BotTestCase):
 
     def test_skip_without_photo_building_cache_sends_only_the_photo(self):
         self.send_text('/skip')
-        self.assertEqual(S3.puts, ['123_all.json'])
+        self.assertEqual(S3.puts, ['cache/all.json'])
         self.assertEqual([method for method, _ in self.calls], ['sendPhoto'])
+
+
+class SharedCacheTest(BotTestCase):
+    def test_chats_with_the_same_filter_share_one_cache(self):
+        self.send_text('/skip')
+        self.update(message={'chat': {'id': 456}, 'text': '/skip'})
+        self.assertEqual(S3.puts, ['cache/all.json'])  # built once, by the first chat
+        self.assertEqual([payload['chat_id'] for method, payload in self.calls if method == 'sendPhoto'], [123, 456])
+
+    def test_a_photo_dropped_by_one_chat_is_gone_for_the_other(self):
+        S3.objects['cache/all.json'] = json.dumps(['Photos/2018/France/Paris/2.jpg', 'Photos/2018/Italy/Rome/1.jpg']).encode()
+        self.bad_photos = {'Photos/2018/France/Paris/2.jpg'}
+        with mock.patch('random.choice', side_effect=lambda seq: seq[0]), self.assertLogs(level='WARNING'):
+            self.send_text('/skip')
+        self.assertEqual(json.loads(S3.objects['cache/all.json']), ['Photos/2018/Italy/Rome/1.jpg'])
 
 
 class FilterMenuTest(BotTestCase):
@@ -219,7 +234,7 @@ class FilterMenuTest(BotTestCase):
 
     def test_menu_builds_the_all_cache_when_missing(self):
         self.send_text('/filter')
-        self.assertEqual(S3.puts, ['123_all.json'])
+        self.assertEqual(S3.puts, ['cache/all.json'])
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '⏳ Counting photos…'}))
         method, payload = self.calls[1]
         self.assertEqual((method, payload['chat_id'], payload['message_id'], payload['text']), ('editMessageText', 123, 55, 'Current filter: all'))
@@ -252,7 +267,7 @@ class FilterButtonsTest(BotTestCase):
         response = self.tap('filter_done', self.menu())
         self.assertEqual(response['statusCode'], 200)
         self.assertEqual(TABLE.items['123_filter']['filter'], '2018 2023')
-        self.assertEqual(S3.puts, ['123_2018 2023.json'])
+        self.assertEqual(S3.puts, ['cache/2018 2023.json'])
         self.assertEqual(self.calls[:3], [
             ('answerCallbackQuery', {'callback_query_id': 'cb1'}),
             ('editMessageText', {'chat_id': 123, 'message_id': 77, 'text': '⏳ Setting filter to 2018 2023…'}),
@@ -260,7 +275,7 @@ class FilterButtonsTest(BotTestCase):
         ])
 
     def test_done_with_existing_cache_edits_once(self):
-        S3.objects['123_2018 2023.json'] = b'[]'
+        S3.objects['cache/2018 2023.json'] = b'[]'
         self.tap('filter_done', self.menu())
         self.assertEqual(S3.puts, [])
         self.assertEqual(self.calls[:2], [
@@ -333,12 +348,12 @@ class CountryFilterTest(BotTestCase):
 
     def test_typed_country_filter_keeps_only_those_countries(self):
         self.send_text('/filter 2018 2023 | italy, Costa Rica')
-        self.assertEqual(json.loads(S3.objects['123_2018 2023 | italy, Costa Rica.json']), [self.ROME, self.GARDA, self.TORTUGUERO])
+        self.assertEqual(json.loads(S3.objects['cache/2018 2023 | italy, Costa Rica.json']), [self.ROME, self.GARDA, self.TORTUGUERO])
         self.assertEqual(self.calls[1][1]['text'], 'Filter is set to 2018 2023 | italy, Costa Rica (3 photos, scanned in 19.8 s)')
 
     def test_typed_country_filter_across_all_years(self):
         self.send_text('/filter all | Italy')
-        self.assertEqual(json.loads(S3.objects['123_all | Italy.json']), [self.ROME, self.GARDA])
+        self.assertEqual(json.loads(S3.objects['cache/all | Italy.json']), [self.ROME, self.GARDA])
 
     def test_year_screen_ticks_years_of_a_country_filter(self):
         self.set_stored_filter('2023 | Italy')
@@ -430,8 +445,8 @@ class PhotoTotalsTest(BotTestCase):
     STORED = {'2018': {'Italy': 5}, '2023': {'Italy': 2, 'Costa Rica': 3}}
 
     def store_totals(self):
-        S3.objects['123_all.json'] = b'not json: the list must not be read'
-        S3.metadata['123_all.json'] = {'photo-counts': json.dumps(self.STORED)}
+        S3.objects['cache/all.json'] = b'not json: the list must not be read'
+        S3.metadata['cache/all.json'] = {'photo-counts': json.dumps(self.STORED)}
 
     def test_year_screen_uses_stored_totals_without_reading_the_list(self):
         self.store_totals()
@@ -448,18 +463,18 @@ class PhotoTotalsTest(BotTestCase):
         S3.photos = ['Photos/2018/Italy/Rome/1.jpg', 'Photos/2023/2023-05-18 - 1 - Italy - Desenzano del Garda/2.jpg',
                      'Photos/2023/2023-07-10 - 2 - Costa Rica - Tortuguero/3.jpg', 'Photos/2023/2023-07-10 - 2 - Costa Rica - Tortuguero/4.jpg']
         self.send_text('/filter')
-        self.assertEqual(json.loads(S3.metadata['123_all.json']['photo-counts']), {'2018': {'Italy': 1}, '2023': {'Italy': 1, 'Costa Rica': 2}})
+        self.assertEqual(json.loads(S3.metadata['cache/all.json']['photo-counts']), {'2018': {'Italy': 1}, '2023': {'Italy': 1, 'Costa Rica': 2}})
 
     def test_totals_over_the_2_kb_metadata_limit_are_not_stored(self):
         S3.photos = [f'Photos/2018/Country {i:03d}/City/1.jpg' for i in range(150)]
         self.send_text('/filter')
-        self.assertEqual(S3.metadata['123_all.json'], {})
+        self.assertEqual(S3.metadata['cache/all.json'], {})
         self.assertEqual(texts(self.calls[1][1]['reply_markup'])[0], ['✅ 2018 (150)'])  # counted from the list instead
 
     def test_file_without_a_country_does_not_break_building_the_cache(self):
         S3.photos = ['Photos/2018/Italy/Rome/1.jpg', 'Photos/2018/loose.jpg']
         self.send_text('/filter')
-        self.assertEqual(json.loads(S3.metadata['123_all.json']['photo-counts']), {'2018': {'Italy': 1}})
+        self.assertEqual(json.loads(S3.metadata['cache/all.json']['photo-counts']), {'2018': {'Italy': 1}})
         self.assertEqual(texts(self.calls[1][1]['reply_markup'])[0], ['✅ 2018 (1)'])
 
 
@@ -498,7 +513,7 @@ class RandomPhotoTest(BotTestCase):
         self.addCleanup(first.stop)
 
     def cache(self, files):
-        S3.objects['123_all.json'] = json.dumps(files).encode()
+        S3.objects['cache/all.json'] = json.dumps(files).encode()
 
     def sent_photos(self):
         return [payload['photo'].removeprefix('https://example.invalid/') for method, payload in self.calls if method == 'sendPhoto']
@@ -509,7 +524,7 @@ class RandomPhotoTest(BotTestCase):
         with self.assertLogs(level='WARNING'):
             self.assertEqual(self.send_text('/skip')['statusCode'], 200)
         self.assertEqual(self.sent_photos(), [self.PARIS, self.ROME])
-        self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
+        self.assertEqual(json.loads(S3.objects['cache/all.json']), [self.ROME])
         self.assertEqual(TABLE.items['123'], {'chat_id': '123', 'city': 'rome', 'country': 'italy', 'key': self.ROME})
 
     def test_dropping_a_photo_from_the_all_cache_updates_its_totals(self):
@@ -517,7 +532,7 @@ class RandomPhotoTest(BotTestCase):
         self.bad_photos = {self.PARIS}
         with self.assertLogs(level='WARNING'):
             self.send_text('/skip')
-        self.assertEqual(json.loads(S3.metadata['123_all.json']['photo-counts']), {'2018': {'Italy': 1}})
+        self.assertEqual(json.loads(S3.metadata['cache/all.json']['photo-counts']), {'2018': {'Italy': 1}})
 
     def test_gives_up_after_three_rejected_photos_without_saving_an_answer(self):
         self.cache([self.PARIS, self.LYON, self.NICE, self.ROME])
@@ -525,7 +540,7 @@ class RandomPhotoTest(BotTestCase):
         with self.assertLogs(level='WARNING'):
             self.send_text('/skip')
         self.assertEqual(self.sent_photos(), [self.PARIS, self.LYON, self.NICE])
-        self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
+        self.assertEqual(json.loads(S3.objects['cache/all.json']), [self.ROME])
         self.assertNotIn('123', TABLE.items)
         self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': "Couldn't send a photo, try /skip again"}))
 
@@ -539,7 +554,7 @@ class RandomPhotoTest(BotTestCase):
         self.bad_photos = {self.PARIS}
         with self.assertLogs(level='WARNING'):
             self.send_text('/skip')
-        self.assertEqual(json.loads(S3.objects['123_all.json']), [])
+        self.assertEqual(json.loads(S3.objects['cache/all.json']), [])
         self.assertEqual(self.calls[-1], ('sendMessage', {'chat_id': 123, 'text': 'No photos match the filter all. Change it with /filter.'}))
 
     def test_other_telegram_errors_still_raise(self):
@@ -547,13 +562,13 @@ class RandomPhotoTest(BotTestCase):
         self.fail_methods, self.fail_code = {'sendPhoto'}, 500
         with self.assertRaises(urllib.error.HTTPError):
             self.send_text('/skip')
-        self.assertEqual(json.loads(S3.objects['123_all.json']), [self.ROME])
+        self.assertEqual(json.loads(S3.objects['cache/all.json']), [self.ROME])
 
     def test_cache_build_keeps_only_images(self):
         S3.photos = ['Photos/2018/Italy/Rome/a.JPG', 'Photos/2018/Italy/Rome/b.jpeg', 'Photos/2018/Italy/Rome/c.png',
                      'Photos/2018/Italy/Rome/d.MOV', 'Photos/2018/Italy/Rome/e.mp4', 'Photos/2018/Italy/Rome/f.aac']
         self.send_text('/filter 2018')
-        self.assertEqual(json.loads(S3.objects['123_2018.json']), S3.photos[:3])
+        self.assertEqual(json.loads(S3.objects['cache/2018.json']), S3.photos[:3])
         self.assertEqual(self.calls[1][1]['text'], 'Filter is set to 2018 (3 photos, scanned in 19.8 s)')
 
 
@@ -736,7 +751,7 @@ class ChooseCountryTest(BotTestCase):
         self.addCleanup(first.stop)
 
     def cache(self, *folders):
-        S3.objects['123_all.json'] = json.dumps([f'Photos/{folder}/1.jpg' for folder in folders]).encode()
+        S3.objects['cache/all.json'] = json.dumps([f'Photos/{folder}/1.jpg' for folder in folders]).encode()
 
     def open_photo(self, key=ROME, city='rome', country='italy', **extra):
         TABLE.items['123'] = {'chat_id': '123', 'city': city, 'country': country, 'key': key, **extra}

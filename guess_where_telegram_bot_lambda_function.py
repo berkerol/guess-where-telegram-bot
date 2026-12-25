@@ -68,12 +68,17 @@ def folder_country(path):
     return helper.extract_city_and_country(path, S3_BUCKET_PREFIX)[1]
 
 
-def get_files(chat_id, set_filter: str, before_build=None):
+def cache_key(set_filter: str):
+    # a photo list depends only on the filter, so every chat with that filter shares it
+    return f'cache/{set_filter}.json'
+
+
+def get_files(set_filter: str, before_build=None):
     # returns (files, cached_at); cached_at is None when the list was just built
     files = []
     cached_at = None
     try:
-        response = s3_client.get_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json')
+        response = s3_client.get_object(Bucket=S3_BUCKET, Key=cache_key(set_filter))
         files = json.loads(response['Body'].read())
         cached_at = response['LastModified']
     except s3_client.exceptions.NoSuchKey:
@@ -89,11 +94,11 @@ def get_files(chat_id, set_filter: str, before_build=None):
                     key = obj['Key']
                     if key.lower().endswith(PHOTO_EXTENSIONS) and (not countries or folder_country(key).lower() in countries):
                         files.append(key)
-        save_cache(chat_id, set_filter, files)
+        save_cache(set_filter, files)
     return files, cached_at
 
 
-def save_cache(chat_id, set_filter: str, files):
+def save_cache(set_filter: str, files):
     extra = {}
     if set_filter == 'all':
         # the filter menus' totals ride along as metadata, so deleting the cache deletes them too
@@ -101,7 +106,7 @@ def save_cache(chat_id, set_filter: str, files):
         # shortcut: S3 caps metadata at 2 KB (about twice today's totals); past it the menus count from the list, so move the totals to their own file then
         if len(TOTALS_METADATA) + len(totals) <= 2048:
             extra['Metadata'] = {TOTALS_METADATA: totals}
-    s3_client.put_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json', Body=json.dumps(files), **extra)
+    s3_client.put_object(Bucket=S3_BUCKET, Key=cache_key(set_filter), Body=json.dumps(files), **extra)
 
 
 def call_telegram(method, payload):
@@ -136,7 +141,7 @@ def send_telegram_photo(chat_id, photo):
 def save_filter(chat_id, set_filter: str, before_build=None):
     table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
     started = time.monotonic()
-    files, cached_at = get_files(chat_id, set_filter, before_build)
+    files, cached_at = get_files(set_filter, before_build)
     photos = f"{len(files):,} photo{'' if len(files) == 1 else 's'}"
     if cached_at:
         return f'{photos}, cached on {cached_at.day} {cached_at:%b %Y}'
@@ -176,13 +181,13 @@ def count_photos(files):
     return counts
 
 
-def photo_counts(chat_id, before_build):
+def photo_counts(before_build):
     # the totals stored on the 'all' cache spare reading its 2 MB list; a cache without them is counted from its list
     try:
-        stored = s3_client.head_object(Bucket=S3_BUCKET, Key=f'{chat_id}_all.json')['Metadata'].get(TOTALS_METADATA)
+        stored = s3_client.head_object(Bucket=S3_BUCKET, Key=cache_key('all'))['Metadata'].get(TOTALS_METADATA)
     except ClientError:  # no 'all' cache yet: get_files builds it
         stored = None
-    return json.loads(stored) if stored else count_photos(get_files(chat_id, 'all', before_build)[0])
+    return json.loads(stored) if stored else count_photos(get_files('all', before_build)[0])
 
 
 def year_labels(counts):
@@ -231,7 +236,7 @@ def send_filter_menu(chat_id):
     def show_progress():
         progress['message'] = send_telegram_message(chat_id, '⏳ Counting photos…')
 
-    labels = year_labels(photo_counts(chat_id, show_progress))
+    labels = year_labels(photo_counts(show_progress))
     current = stored_filter(chat_id)
     years = split_filter(current)[0]
     menu = {'chat_id': chat_id, 'text': f'Current filter: {current}',
@@ -264,7 +269,7 @@ def send_photo(chat_id, file_key):
 
 
 def send_random_photo(chat_id, set_filter: str):
-    files, _ = get_files(chat_id, set_filter)
+    files, _ = get_files(set_filter)
     total = len(files)
     sent = False
     while files and not sent and total - len(files) < MAX_PHOTO_ATTEMPTS:
@@ -273,7 +278,7 @@ def send_random_photo(chat_id, set_filter: str):
         if not sent:
             files.remove(file_key)
     if len(files) < total:
-        save_cache(chat_id, set_filter, files)
+        save_cache(set_filter, files)
     if not files:
         send_telegram_message(chat_id, f"No photos match the filter {set_filter or 'all'}. Change it with /filter.")
     elif not sent:
@@ -325,7 +330,7 @@ def handle_filter_callback(callback_query):
         ticked = set() if ticked == set(labels) else set(labels)
         try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(labels, ticked)})
     elif data == CB_COUNTRIES:
-        counts = photo_counts(target['chat_id'], lambda: try_call_telegram('editMessageText', {**target, 'text': '⏳ Counting photos…'}))
+        counts = photo_counts(lambda: try_call_telegram('editMessageText', {**target, 'text': '⏳ Counting photos…'}))
         countries = country_labels(counts, ticked or set(labels))
         current = split_filter(stored_filter(target['chat_id']))[1]
         # the years ride along in the text, so the country screen needs no stored state
@@ -401,7 +406,7 @@ def photo_year(file_key):
 
 def country_choices(chat_id, photo):
     # the photo's country plus up to 3 others from the filter, same year first: one trip's countries are the likeliest mix-ups
-    files, _ = get_files(chat_id, current_filter(chat_id))
+    files, _ = get_files(current_filter(chat_id))
     names, by_year = {}, {}
     for file_key in files:
         _, country = helper.extract_city_and_country(file_key, S3_BUCKET_PREFIX)
