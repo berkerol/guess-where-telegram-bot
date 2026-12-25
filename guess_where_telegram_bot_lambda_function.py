@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import random
+import urllib.error
 import urllib.request
 
 import boto3
@@ -22,13 +23,21 @@ TELEGRAM_BOT_TOKEN = ssm_client.get_parameter(Name='/guess-where-telegram-bot/TE
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+TICK = '✅ '
+CB_TOGGLE = 'filter_toggle:'
+CB_ALL = 'filter_all'
+CB_DONE = 'filter_done'
+BUTTONS_PER_ROW = 3
 
-def get_files(chat_id, set_filter: str):
+
+def get_files(chat_id, set_filter: str, before_build=None):
     files = []
     try:
         response = s3_client.get_object(Bucket=S3_BUCKET, Key=f'{chat_id}_{set_filter}.json')
         files = json.loads(response['Body'].read())
     except s3_client.exceptions.NoSuchKey:
+        if before_build:
+            before_build()
         paginator = s3_client.get_paginator('list_objects_v2')
         for prefix in set_filter.split(' '):
             if prefix == 'all':
@@ -39,24 +48,77 @@ def get_files(chat_id, set_filter: str):
     return files
 
 
-def send_telegram(payload, type_name):
-    with urllib.request.urlopen(urllib.request.Request(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/send{type_name}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})):
-        pass
+def call_telegram(method, payload):
+    with urllib.request.urlopen(urllib.request.Request(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})) as response:
+        return json.loads(response.read())['result']
+
+
+def try_call_telegram(method, payload):
+    try:
+        call_telegram(method, payload)
+    except urllib.error.HTTPError as error:
+        # e.g. a double tap or a webhook retry: "message is not modified", "query is too old"
+        logger.warning('Telegram %s failed: %s', method, error)
 
 
 def send_telegram_message(chat_id, text):
-    send_telegram({
+    return call_telegram('sendMessage', {
         'chat_id': chat_id,
         'text': text
-    }, 'Message')
+    })
 
 
 def send_telegram_photo(chat_id, photo):
-    send_telegram({
+    call_telegram('sendPhoto', {
         'chat_id': chat_id,
         'photo': photo,
         'caption': 'Guess the city or country!'
-    }, 'Photo')
+    })
+
+
+def save_filter(chat_id, set_filter: str, before_build=None):
+    table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
+    get_files(chat_id, set_filter, before_build)
+
+
+def set_typed_filter(chat_id, set_filter: str):
+    progress = {}
+
+    def show_progress():
+        progress['message'] = send_telegram_message(chat_id, f'⏳ Setting filter to {set_filter}…')
+
+    save_filter(chat_id, set_filter, show_progress)
+    if progress:
+        call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': progress['message']['message_id'], 'text': f'Filter is set to {set_filter}'})
+    else:
+        send_telegram_message(chat_id, f'Filter is set to {set_filter}')
+
+
+def list_top_level_dirs():
+    dirs = []
+    paginator = s3_client.get_paginator('list_objects_v2')
+    for page in paginator.paginate(Bucket=S3_BUCKET, Prefix=S3_BUCKET_PREFIX, Delimiter='/'):
+        for common_prefix in page.get('CommonPrefixes', []):
+            name = common_prefix['Prefix'].removeprefix(S3_BUCKET_PREFIX).rstrip('/')
+            # filters are stored space-separated, and Telegram rejects callback_data over 64 bytes
+            if ' ' not in name and len((CB_TOGGLE + name).encode()) <= 64:
+                dirs.append(name)
+    return dirs
+
+
+def filter_keyboard(dirs, ticked):
+    buttons = [{'text': TICK + d if d in ticked else d, 'callback_data': CB_TOGGLE + d} for d in dirs]
+    rows = [buttons[i:i + BUTTONS_PER_ROW] for i in range(0, len(buttons), BUTTONS_PER_ROW)]
+    return {'inline_keyboard': rows + [[{'text': 'All', 'callback_data': CB_ALL}, {'text': 'Done', 'callback_data': CB_DONE}]]}
+
+
+def send_filter_menu(chat_id):
+    current = table.get_item(Key={'chat_id': f'{chat_id}_filter'}).get('Item', {}).get('filter') or 'all'
+    call_telegram('sendMessage', {
+        'chat_id': chat_id,
+        'text': f'Current filter: {current}',
+        'reply_markup': filter_keyboard(list_top_level_dirs(), set(current.split(' ')))
+    })
 
 
 def send_random_photo(chat_id, file_key):
@@ -69,6 +131,36 @@ def send_random_photo(chat_id, file_key):
 
     table.put_item(Item={'chat_id': str(chat_id), 'city': city.lower(), 'country': country.lower()})
     send_telegram_photo(chat_id, file_url)
+
+
+def answer_callback(callback_query, text=None):
+    payload = {'callback_query_id': callback_query['id']}
+    if text:
+        payload['text'] = text
+    try_call_telegram('answerCallbackQuery', payload)
+
+
+def handle_filter_callback(callback_query):
+    message = callback_query.get('message')
+    if not message or 'reply_markup' not in message:
+        answer_callback(callback_query, 'Menu expired, send /filter again')
+        return
+    buttons = [b for row in message['reply_markup']['inline_keyboard'] for b in row if b.get('callback_data', '').startswith(CB_TOGGLE)]
+    dirs = [b['callback_data'].removeprefix(CB_TOGGLE) for b in buttons]
+    ticked = {d for d, b in zip(dirs, buttons) if b['text'].startswith(TICK)}
+    data = callback_query.get('data', '')
+    if data == CB_DONE and not ticked:
+        answer_callback(callback_query, 'Tick at least one year, or press All')
+        return
+    answer_callback(callback_query)
+    target = {'chat_id': message['chat']['id'], 'message_id': message['message_id']}
+    if data.startswith(CB_TOGGLE):
+        ticked ^= {data.removeprefix(CB_TOGGLE)}
+        try_call_telegram('editMessageReplyMarkup', {**target, 'reply_markup': filter_keyboard(dirs, ticked)})
+    elif data in (CB_DONE, CB_ALL):
+        new_filter = 'all' if data == CB_ALL else ' '.join(d for d in dirs if d in ticked)
+        save_filter(target['chat_id'], new_filter, lambda: try_call_telegram('editMessageText', {**target, 'text': f'⏳ Setting filter to {new_filter}…'}))
+        try_call_telegram('editMessageText', {**target, 'text': f'Filter is set to {new_filter}'})
 
 
 def check_location_guess(chat_id, text):
@@ -91,14 +183,17 @@ def check_location_guess(chat_id, text):
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
-    chat_id = json.loads(event.get('body', '{}')).get('message', {}).get('chat', {}).get('id', '')
-    text = json.loads(event.get('body', '{}')).get('message', {}).get('text', '')
-    if chat_id == '' or text == '':
+    body = json.loads(event.get('body', '{}'))
+    chat_id = body.get('message', {}).get('chat', {}).get('id', '')
+    text = body.get('message', {}).get('text', '')
+    if 'callback_query' not in body and (chat_id == '' or text == ''):
         return {
             'statusCode': 400,
             'body': json.dumps('body.message.chat.id or body.message.text is missing!')
         }
-    if text == '/random':
+    if 'callback_query' in body:
+        handle_filter_callback(body['callback_query'])
+    elif text == '/random':
         set_filter = table.get_item(Key={'chat_id': f'{chat_id}_filter'})
         if 'Item' in set_filter:
             set_filter = set_filter['Item']['filter']
@@ -106,11 +201,10 @@ def lambda_handler(event, context):  # pylint: disable=W0613
             set_filter = 'all'
             table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
         send_random_photo(chat_id, random.choice(get_files(chat_id, set_filter)))
+    elif text.strip() == '/filter':
+        send_filter_menu(chat_id)
     elif text.startswith('/filter'):
-        set_filter = text[8:]
-        table.put_item(Item={'chat_id': f'{chat_id}_filter', 'filter': set_filter})
-        get_files(chat_id, set_filter)
-        send_telegram_message(chat_id, f'Filter is set to {set_filter}')
+        set_typed_filter(chat_id, text[8:])
     else:
         check_location_guess(chat_id, text)
     return {
