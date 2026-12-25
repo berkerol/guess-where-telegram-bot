@@ -1,3 +1,4 @@
+import hmac
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ dynamodb = boto3.resource('dynamodb', 'eu-central-1')
 table = dynamodb.Table('guess-where-telegram-bot')
 ssm_client = boto3.client('ssm', 'eu-central-1')
 TELEGRAM_BOT_TOKEN = ssm_client.get_parameter(Name='/guess-where-telegram-bot/TELEGRAM_BOT_TOKEN', WithDecryption=True)['Parameter']['Value']
+WEBHOOK_SECRET_TOKEN = ssm_client.get_parameter(Name='/guess-where-telegram-bot/WEBHOOK_SECRET_TOKEN', WithDecryption=True)['Parameter']['Value']
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -182,7 +184,20 @@ def check_location_guess(chat_id, text):
         send_telegram_message(chat_id, f'❌ Wrong! The correct location was: {city.title()} in {country.title()}')
 
 
+def is_from_telegram(event):
+    # Terraform creates the parameter with this value and the repo is public, so it must never count as a secret
+    if WEBHOOK_SECRET_TOKEN == 'placeholder':
+        return False
+    received = (event.get('headers') or {}).get('x-telegram-bot-api-secret-token', '')
+    return hmac.compare_digest(received.encode(), WEBHOOK_SECRET_TOKEN.encode())
+
+
 def lambda_handler(event, context):  # pylint: disable=W0613
+    if not is_from_telegram(event):
+        return {
+            'statusCode': 403,
+            'body': json.dumps('Forbidden')
+        }
     body = json.loads(event.get('body', '{}'))
     chat_id = body.get('message', {}).get('chat', {}).get('id', '')
     text = body.get('message', {}).get('text', '')
