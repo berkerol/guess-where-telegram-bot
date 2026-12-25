@@ -436,8 +436,8 @@ def skip_photo(chat_id):
     photo = open_photo(chat_id)
     if photo:
         table.delete_item(Key={'chat_id': str(chat_id)})
-        record_result(chat_id, 'skipped')
-        send_telegram_message(chat_id, f"⏭️ Skipped. It was {photo['city'].title()} in {photo['country'].title()}")
+        streak = streak_text(*record_result(chat_id, 'skipped'))
+        send_telegram_message(chat_id, f"⏭️ Skipped. It was {photo['city'].title()} in {photo['country'].title()}{streak}")
     send_random(chat_id)
 
 
@@ -447,8 +447,9 @@ def get_score(chat_id):
 
 
 def record_result(chat_id, result):
-    # result is 'city', 'country' or 'choice' (correct), 'wrong' or 'skipped'; returns the updated score
-    score = get_score(chat_id)
+    # result is 'city', 'country' or 'choice' (correct), 'wrong' or 'skipped'; returns the score before and after
+    before = get_score(chat_id)
+    score = dict(before)
     score[result] += 1
     if result in ('city', 'country', 'choice'):
         score['streak'] += 1
@@ -456,11 +457,16 @@ def record_result(chat_id, result):
     else:
         score['streak'] = 0
     table.put_item(Item={'chat_id': f'{chat_id}_score', **score})
-    return score
+    return before, score
 
 
-def streak_text(score):
-    return f" 🔥 {score['streak']} in a row" if score['streak'] >= 2 else ''
+def streak_text(before, score):
+    # a growing streak, a new best, or the streak that just ended; short streaks stay quiet
+    if score['streak'] >= 2:
+        return f" 🔥 {score['streak']} in a row" + (', new best!' if score['streak'] > before['best_streak'] else '')
+    if score['streak'] == 0 and before['streak'] >= 2:
+        return f"\n💔 Your streak of {before['streak']} ended (best {score['best_streak']})"
+    return ''
 
 
 def send_score(chat_id):
@@ -474,13 +480,13 @@ def send_score(chat_id):
 def grade(chat_id, photo, result):
     # closes the open question, records the result and returns the reply
     table.delete_item(Key={'chat_id': str(chat_id)})
-    score = record_result(chat_id, result)
+    streak = streak_text(*record_result(chat_id, result))
     city, country = photo['city'].title(), photo['country'].title()
     if result == 'wrong':
-        return f'❌ Wrong! The correct location was: {city} in {country}'
+        return f'❌ Wrong! The correct location was: {city} in {country}{streak}'
     if result == 'city':
-        return f'✅ Correct!{streak_text(score)}'
-    return f'✅ Correct! City was {city}{streak_text(score)}'
+        return f'✅ Correct!{streak}'
+    return f'✅ Correct! City was {city}{streak}'
 
 
 def check_location_guess(chat_id, text):
