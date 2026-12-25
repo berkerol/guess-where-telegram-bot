@@ -590,7 +590,7 @@ class ScoreTest(BotTestCase):
         self.send_text('rome')
         self.open_photo('paris', 'france')
         self.send_text('paris')
-        self.assertEqual([payload['text'] for method, payload in self.calls if method == 'sendMessage'], ['✅ Correct!', '✅ Correct! 🔥 2 in a row'])
+        self.assertEqual([payload['text'] for method, payload in self.calls if method == 'sendMessage'], ['✅ Correct!', '✅ Correct! 🔥 2 in a row, new best!'])
         self.assertEqual(self.score(), {'choice': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
 
     def test_country_guess_counts_as_country(self):
@@ -603,7 +603,7 @@ class ScoreTest(BotTestCase):
         self.set_score(city=3, country=0, wrong=0, skipped=0, streak=3, best_streak=5)
         self.open_photo('rome', 'italy')
         self.send_text('paris')
-        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy'}))
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy\n💔 Your streak of 3 ended (best 5)'}))
         self.assertEqual(self.score(), {'choice': 0, 'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
 
     def test_skip_counts_and_resets_streak(self):
@@ -611,7 +611,23 @@ class ScoreTest(BotTestCase):
         self.set_stored_filter('all')
         self.open_photo('paris', 'france')
         self.send_text('/skip')
+        self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '⏭️ Skipped. It was Paris in France\n💔 Your streak of 2 ended (best 2)'}))
         self.assertEqual(self.score(), {'choice': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 1, 'streak': 0, 'best_streak': 2})
+
+    def test_new_best_is_announced_only_above_the_old_best(self):
+        for streak, best, expected in ((12, 12, '✅ Correct! 🔥 13 in a row, new best!'), (3, 12, '✅ Correct! 🔥 4 in a row'), (0, 5, '✅ Correct!')):
+            with self.subTest(streak=streak, best=best):
+                self.setUp()
+                self.set_score(streak=streak, best_streak=best)
+                self.open_photo('rome', 'italy')
+                self.send_text('rome')
+                self.assertEqual(self.calls[0][1]['text'], expected)
+
+    def test_streak_below_two_ends_silently(self):
+        self.set_score(streak=1, best_streak=4)
+        self.open_photo('rome', 'italy')
+        self.send_text('paris')
+        self.assertEqual(self.calls[0][1]['text'], '❌ Wrong! The correct location was: Rome in Italy')
 
     def test_score_command_shows_totals(self):
         # real DynamoDB returns numbers as Decimal
@@ -698,7 +714,7 @@ class ChooseCountryTest(BotTestCase):
         self.assertEqual(self.last_edit()['text'], 'No photo is open. Send /skip to get one!')
 
     def test_correct_choice_counts_as_choice_and_grows_streak(self):
-        TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 2, 'city': 2}
+        TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 5, 'city': 2}
         self.open_photo(choices=['France', 'Italy'])
         self.tap('choice:1')
         self.assertEqual(self.last_edit(), {'chat_id': 123, 'message_id': 77, 'text': '✅ Correct! City was Rome 🔥 3 in a row'})
@@ -709,7 +725,7 @@ class ChooseCountryTest(BotTestCase):
         TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 2, 'city': 2}
         self.open_photo(choices=['France', 'Italy'])
         self.tap('choice:0')
-        self.assertEqual(self.last_edit()['text'], '❌ Wrong! The correct location was: Rome in Italy')
+        self.assertEqual(self.last_edit()['text'], '❌ Wrong! The correct location was: Rome in Italy\n💔 Your streak of 2 ended (best 2)')
         self.assertNotIn('choices', TABLE.items['123'])  # a fresh photo replaced the answered one
         self.assertEqual((TABLE.items['123_score']['wrong'], TABLE.items['123_score']['streak']), (1, 0))
 
