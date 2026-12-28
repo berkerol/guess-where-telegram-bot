@@ -25,10 +25,9 @@ jobs:
           python-version: "3.12"
       - name: Install pipenv
         run: pip install pipenv
-      - name: Generate requirements.txt
-        run: pipenv requirements > requirements.txt
+      # the locked versions straight into the runner's Python; --deploy fails if Pipfile.lock is out of date
       - name: Install dependencies
-        run: pip install --no-cache-dir -r requirements.txt
+        run: pipenv install --system --deploy
       - name: Install flake8 and pylint
         run: pip install flake8 pylint
       - name: Run flake8 on guess_where_telegram_bot.py
