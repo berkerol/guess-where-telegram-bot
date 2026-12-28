@@ -80,7 +80,7 @@ SCORE_FIELDS = ('city', 'country', 'choice', 'wrong', 'skipped', 'streak', 'best
 CB_CHOICE = 'choice:'
 CB_OLD_HINT_MENU = 'hint_'  # the inline "Which hint?" menu the keyboard replaced; old ones stay in chats
 MAX_CHOICES = 4
-HINT_PARTS = {CITY_LABEL: ('city',), COUNTRY_LABEL: ('country',), BOTH_LABEL: ('city', 'country')}
+HINTS = {'/city': (CITY_LABEL, ('city',)), '/country': (COUNTRY_LABEL, ('country',)), '/both': (BOTH_LABEL, ('city', 'country'))}
 
 
 def split_filter(set_filter: str):
@@ -826,9 +826,9 @@ def send_random(chat_id):
 # Keys drop the emoji variation selector (U+FE0F), so a label matches whether or not a client keeps it.
 COMMANDS = {key.replace('\ufe0f', ''): handler for key, handler in (
     ('/start', skip_photo), ('/skip', skip_photo), (SKIP_LABEL, skip_photo),
-    ('/score', send_score), (SCORE_LABEL, send_score), (CHOOSE_LABEL, send_country_choices),
+    ('/score', send_score), (SCORE_LABEL, send_score), ('/choose', send_country_choices), (CHOOSE_LABEL, send_country_choices),
     ('/terms', send_terms), ('/paysupport', send_paysupport),
-    *((label, partial(send_hint, parts=parts)) for label, parts in HINT_PARTS.items()))}
+    *((key, partial(send_hint, parts=parts)) for command, (label, parts) in HINTS.items() for key in (command, label)))}
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613

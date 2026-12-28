@@ -938,10 +938,11 @@ class HintAndSkipTest(BotTestCase):
         return self.update(callback_query={'id': 'cb1', 'data': data,
                                            'message': {'message_id': 77, 'chat': {'id': 123}, 'reply_markup': {'inline_keyboard': []}}})
 
-    def test_hint_buttons_show_masked_names(self):
-        for label, expected in (('💡 City', 'City: S _ _ _ _ _ _ _ _ _ _'),
-                                ('💡 Country', 'Country: S _ _ _ _ _ _ _'),
-                                ('💡 Both', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _')):
+    def test_hint_buttons_and_commands_show_masked_names(self):
+        for label, expected in (('💡 City', 'City: S _ _ _ _ _ _ _ _ _ _'), ('/city', 'City: S _ _ _ _ _ _ _ _ _ _'),
+                                ('💡 Country', 'Country: S _ _ _ _ _ _ _'), ('/country', 'Country: S _ _ _ _ _ _ _'),
+                                ('💡 Both', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _'),
+                                ('/both', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _')):
             with self.subTest(label=label):
                 self.setUp()
                 self.open_photo('saarbrücken', 'saarland')
@@ -949,8 +950,8 @@ class HintAndSkipTest(BotTestCase):
                 self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text': expected})])
                 self.assertIn('123', TABLE.items)  # a hint doesn't close the question
 
-    def test_hint_buttons_without_open_photo(self):
-        for label in ('💡 City', '💡 Country', '💡 Both'):
+    def test_hint_buttons_and_commands_without_open_photo(self):
+        for label in ('💡 City', '💡 Country', '💡 Both', '/city', '/country', '/both'):
             with self.subTest(label=label):
                 self.setUp()
                 self.send_text(label)
@@ -1117,6 +1118,13 @@ class ChooseCountryTest(BotTestCase):
         self.assertEqual(self.last_sent()['text'], 'Which country?')
         self.assertEqual(set(self.shown()), {'Italy', 'France', 'Austria', 'Belgium'})
         self.assertEqual(TABLE.items['123']['choices'], self.shown())
+
+    def test_choose_command_works_like_the_button(self):
+        self.cache('2018/Italy/Rome', '2018/France/Paris')
+        self.open_photo()
+        self.send_text('/choose')
+        self.assertEqual(self.last_sent()['text'], 'Which country?')
+        self.assertEqual(set(self.shown()), {'Italy', 'France'})
 
     def test_fills_up_from_other_years_and_keeps_folder_spelling(self):
         self.cache('2018/Italy/Rome', '2018/France/Paris', '2022/Spain/Madrid', '2022/NRW/Köln')
