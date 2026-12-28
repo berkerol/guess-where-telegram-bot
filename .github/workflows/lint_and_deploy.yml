@@ -43,6 +43,18 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       - name: Create zip file
-        run: zip guess_where_telegram_bot_lambda_function.zip guess_where_telegram_bot_lambda_function.py helper.py
+        # fixed file dates and no extra attributes: the same code always gives the same zip, so its hash can be compared
+        run: |
+          export TZ=UTC
+          touch -t 198001010000 guess_where_telegram_bot_lambda_function.py helper.py
+          zip -X guess_where_telegram_bot_lambda_function.zip guess_where_telegram_bot_lambda_function.py helper.py
       - name: Deploy to AWS Lambda
-        run: aws lambda update-function-code --function-name guess-where-telegram-bot --zip-file fileb://guess_where_telegram_bot_lambda_function.zip
+        # skipped when this exact code is already live, like the merge to master right after a branch deploy
+        run: |
+          new=$(openssl dgst -sha256 -binary guess_where_telegram_bot_lambda_function.zip | base64)
+          live=$(aws lambda get-function-configuration --function-name guess-where-telegram-bot --query CodeSha256 --output text)
+          if [ "$new" = "$live" ]; then
+            echo "This code is already live, skipping the deploy"
+          else
+            aws lambda update-function-code --function-name guess-where-telegram-bot --zip-file fileb://guess_where_telegram_bot_lambda_function.zip
+          fi

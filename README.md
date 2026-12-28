@@ -162,7 +162,7 @@ python3 -m unittest
 
 ## Continuous Delivery
 
-`guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in the `deploy` job in `.github/workflows/lint_and_deploy.yml`, on every push (to any branch) that changes the bot or its tests
+`guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in the `deploy` job in `.github/workflows/lint_and_deploy.yml`, on every push (to any branch) that changes the bot or its tests. It skips the upload when the same code is already live, like the merge to `master` right after a branch deploy.
 
 ## Contribution
 
