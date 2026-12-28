@@ -10,13 +10,15 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 
 1. Tap **Start** (or send `/start`) to receive a random photo.
 2. Send your guess, a city or a country, as a message. You get feedback (correct or wrong), and the next photo arrives right away.
-3. Use the `💡 Hint`, `⏭️ Skip` and `📊 Score` buttons in place of the phone keyboard, or the commands below. Tap the text field to type your guess.
+3. Use the buttons in place of the phone keyboard. Tap the text field to type your guess.
+   - `💡 City`, `💡 Country` and `💡 Both` show the first letters of the answer.
+   - `🌍 Choose Country` lets you pick the country from up to 4 options.
+   - `⏭️ Skip` and `📊 Score` work like the commands below.
 
 ### Commands
 
 | Command | What it does |
 | --- | --- |
-| `/hint` | Shows the first letters of the city or country, or lets you choose the country from up to 4 options. |
 | `/skip` | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
 | `/score` | Shows how many you got right, wrong or skipped, and your current and best streak. |
 | `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸` (`◂ Years` goes back). Each button shows how many photos it holds. |

@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
+from functools import partial
 
 import boto3
 
@@ -69,19 +70,17 @@ PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo is open. Send /skip to get one!'
-HINT_LABEL, SKIP_LABEL, SCORE_LABEL = '💡 Hint', '⏭️ Skip', '📊 Score'
+CITY_LABEL, COUNTRY_LABEL, BOTH_LABEL = '💡 City', '💡 Country', '💡 Both'
+CHOOSE_LABEL, SKIP_LABEL, SCORE_LABEL = '🌍 Choose Country', '⏭️ Skip', '📊 Score'
 # shown where the phone keyboard is; tapping the text field still opens the normal keyboard for typing a guess
-REPLY_KEYBOARD = {'keyboard': [[{'text': HINT_LABEL}, {'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
+REPLY_KEYBOARD = {'keyboard': [[{'text': CITY_LABEL}, {'text': COUNTRY_LABEL}, {'text': BOTH_LABEL}],
+                               [{'text': CHOOSE_LABEL}, {'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
                   'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'}
 SCORE_FIELDS = ('city', 'country', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
-CB_CHOOSE = 'hint_choose'
 CB_CHOICE = 'choice:'
+CB_OLD_HINT_MENU = 'hint_'  # the inline "Which hint?" menu the keyboard replaced; old ones stay in chats
 MAX_CHOICES = 4
-HINT_PARTS = {'hint_city': ('city',), 'hint_country': ('country',), 'hint_both': ('city', 'country')}
-HINT_KEYBOARD = {'inline_keyboard': [[{'text': 'City', 'callback_data': 'hint_city'},
-                                      {'text': 'Country', 'callback_data': 'hint_country'},
-                                      {'text': 'Both', 'callback_data': 'hint_both'}],
-                                     [{'text': 'Choose Country', 'callback_data': CB_CHOOSE}]]}
+HINT_PARTS = {CITY_LABEL: ('city',), COUNTRY_LABEL: ('country',), BOTH_LABEL: ('city', 'country')}
 
 
 def split_filter(set_filter: str):
@@ -418,21 +417,9 @@ def mask(name):
     return '  '.join(' '.join(ch if i == 0 or not ch.isalpha() else '_' for i, ch in enumerate(word)) for word in name.title().split())
 
 
-def send_hint_menu(chat_id):
-    if open_photo(chat_id):
-        call_telegram('sendMessage', {'chat_id': chat_id, 'text': 'Which hint?', 'reply_markup': HINT_KEYBOARD})
-    else:
-        send_telegram_message(chat_id, NO_PHOTO_TEXT)
-
-
-def handle_hint_callback(callback_query):
-    answer_callback(callback_query)
-    message = callback_query.get('message')
-    if not message:
-        return
-    photo = open_photo(message['chat']['id'])
-    text = '\n'.join(f'{part.title()}: {mask(photo[part])}' for part in HINT_PARTS[callback_query['data']]) if photo else NO_PHOTO_TEXT
-    try_call_telegram('editMessageText', {'chat_id': message['chat']['id'], 'message_id': message['message_id'], 'text': text})
+def send_hint(chat_id, parts):
+    photo = open_photo(chat_id)
+    send_telegram_message(chat_id, '\n'.join(f'{part.title()}: {mask(photo[part])}' for part in parts) if photo else NO_PHOTO_TEXT)
 
 
 def photo_year(file_key):
@@ -459,26 +446,21 @@ def country_choices(chat_id, photo):
     return choices
 
 
-def handle_choose_callback(callback_query):
-    answer_callback(callback_query)
-    message = callback_query.get('message')
-    if not message:
-        return
-    target = {'chat_id': message['chat']['id'], 'message_id': message['message_id']}
-    photo = open_photo(target['chat_id'])
+def send_country_choices(chat_id):
+    photo = open_photo(chat_id)
     if not photo:
-        try_call_telegram('editMessageText', {**target, 'text': NO_PHOTO_TEXT})
+        send_telegram_message(chat_id, NO_PHOTO_TEXT)
         return
-    choices = photo.get('choices') or country_choices(target['chat_id'], photo)
+    choices = photo.get('choices') or country_choices(chat_id, photo)
     if len(choices) < 2:
-        try_call_telegram('editMessageText', {**target, 'text': "Your filter has only one country, so there's nothing to choose from."})
+        send_telegram_message(chat_id, "Your filter has only one country, so there's nothing to choose from.")
         return
     if 'choices' not in photo:
         # saved with the open question: tapping again shows the same options, and the next photo drops them
         table.put_item(Item={**photo, 'choices': choices})
     buttons = [{'text': choice, 'callback_data': f'{CB_CHOICE}{i}'} for i, choice in enumerate(choices)]
     keyboard = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    try_call_telegram('editMessageText', {**target, 'text': 'Which country?', 'reply_markup': {'inline_keyboard': keyboard}})
+    call_telegram('sendMessage', {'chat_id': chat_id, 'text': 'Which country?', 'reply_markup': {'inline_keyboard': keyboard}})
 
 
 def handle_choice_callback(callback_query):
@@ -493,7 +475,7 @@ def handle_choice_callback(callback_query):
     if not photo:
         text = NO_PHOTO_TEXT
     elif picked is None:
-        text = 'These options were for an earlier photo. Send /hint again.'
+        text = f'These options were for an earlier photo. Tap {CHOOSE_LABEL} again.'
     else:
         text = grade(chat_id, photo, 'choice' if picked.lower() == photo['country'] else 'wrong')
     try_call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': message['message_id'], 'text': text})
@@ -503,10 +485,8 @@ def handle_choice_callback(callback_query):
 
 def handle_callback(callback_query):
     data = callback_query.get('data', '')
-    if data in HINT_PARTS:
-        handle_hint_callback(callback_query)
-    elif data == CB_CHOOSE:
-        handle_choose_callback(callback_query)
+    if data.startswith(CB_OLD_HINT_MENU):
+        answer_callback(callback_query, 'This menu is gone. Use the buttons under the text field.')
     elif data.startswith(CB_CHOICE):
         handle_choice_callback(callback_query)
     elif data.startswith(CB_COUNTRY) or data in (CB_ALL_COUNTRIES, CB_COUNTRIES_DONE, CB_YEARS):
@@ -846,8 +826,9 @@ def send_random(chat_id):
 # Keys drop the emoji variation selector (U+FE0F), so a label matches whether or not a client keeps it.
 COMMANDS = {key.replace('\ufe0f', ''): handler for key, handler in (
     ('/start', skip_photo), ('/skip', skip_photo), (SKIP_LABEL, skip_photo),
-    ('/hint', send_hint_menu), (HINT_LABEL, send_hint_menu), ('/score', send_score), (SCORE_LABEL, send_score),
-    ('/terms', send_terms), ('/paysupport', send_paysupport))}
+    ('/score', send_score), (SCORE_LABEL, send_score), (CHOOSE_LABEL, send_country_choices),
+    ('/terms', send_terms), ('/paysupport', send_paysupport),
+    *((label, partial(send_hint, parts=parts)) for label, parts in HINT_PARTS.items()))}
 
 
 def lambda_handler(event, context):  # pylint: disable=W0613
