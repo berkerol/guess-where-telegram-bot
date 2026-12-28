@@ -70,7 +70,7 @@ PHOTO_EXTENSIONS = ('.jpg', '.jpeg', '.png')
 MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo is open. Send /skip to get one!'
-CITY_LABEL, COUNTRY_LABEL, BOTH_LABEL = '💡 City', '💡 Country', '💡 Both'
+CITY_LABEL, COUNTRY_LABEL, BOTH_LABEL = '💡 City Hint', '💡 Country Hint', '💡 Both Hints'
 CHOOSE_LABEL, SKIP_LABEL, SCORE_LABEL = '🌍 Choose Country', '⏭️ Skip', '📊 Score'
 # shown where the phone keyboard is; tapping the text field still opens the normal keyboard for typing a guess
 REPLY_KEYBOARD = {'keyboard': [[{'text': CITY_LABEL}, {'text': COUNTRY_LABEL}, {'text': BOTH_LABEL}],

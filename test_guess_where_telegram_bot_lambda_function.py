@@ -939,9 +939,9 @@ class HintAndSkipTest(BotTestCase):
                                            'message': {'message_id': 77, 'chat': {'id': 123}, 'reply_markup': {'inline_keyboard': []}}})
 
     def test_hint_buttons_and_commands_show_masked_names(self):
-        for label, expected in (('💡 City', 'City: S _ _ _ _ _ _ _ _ _ _'), ('/city', 'City: S _ _ _ _ _ _ _ _ _ _'),
-                                ('💡 Country', 'Country: S _ _ _ _ _ _ _'), ('/country', 'Country: S _ _ _ _ _ _ _'),
-                                ('💡 Both', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _'),
+        for label, expected in (('💡 City Hint', 'City: S _ _ _ _ _ _ _ _ _ _'), ('/city', 'City: S _ _ _ _ _ _ _ _ _ _'),
+                                ('💡 Country Hint', 'Country: S _ _ _ _ _ _ _'), ('/country', 'Country: S _ _ _ _ _ _ _'),
+                                ('💡 Both Hints', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _'),
                                 ('/both', 'City: S _ _ _ _ _ _ _ _ _ _\nCountry: S _ _ _ _ _ _ _')):
             with self.subTest(label=label):
                 self.setUp()
@@ -951,7 +951,7 @@ class HintAndSkipTest(BotTestCase):
                 self.assertIn('123', TABLE.items)  # a hint doesn't close the question
 
     def test_hint_buttons_and_commands_without_open_photo(self):
-        for label in ('💡 City', '💡 Country', '💡 Both', '/city', '/country', '/both'):
+        for label in ('💡 City Hint', '💡 Country Hint', '💡 Both Hints', '/city', '/country', '/both'):
             with self.subTest(label=label):
                 self.setUp()
                 self.send_text(label)
@@ -963,7 +963,7 @@ class HintAndSkipTest(BotTestCase):
             with self.subTest(city=city):
                 self.setUp()
                 self.open_photo(city, 'germany')
-                self.send_text('💡 City')
+                self.send_text('💡 City Hint')
                 self.assertEqual(self.calls[-1][1]['text'], expected)
 
     def test_old_hint_menu_buttons_point_to_the_keyboard(self):
@@ -1259,13 +1259,13 @@ class ReplyKeyboardTest(BotTestCase):
         [(method, payload)] = self.calls
         self.assertEqual(method, 'sendPhoto')
         self.assertEqual(payload['reply_markup'], {
-            'keyboard': [[{'text': '💡 City'}, {'text': '💡 Country'}, {'text': '💡 Both'}],
+            'keyboard': [[{'text': '💡 City Hint'}, {'text': '💡 Country Hint'}, {'text': '💡 Both Hints'}],
                          [{'text': '🌍 Choose Country'}, {'text': '⏭️ Skip'}, {'text': '📊 Score'}]],
             'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'})
 
     def test_buttons_work_like_their_commands(self):
-        for label, first_reply in (('💡 City', 'City: P _ _ _ _'), ('💡 Country', 'Country: F _ _ _ _ _'),
-                                   ('💡 Both', 'City: P _ _ _ _\nCountry: F _ _ _ _ _'), ('📊 Score', '✅ 0 correct (0 city, 0 country, 0 by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)'),
+        for label, first_reply in (('💡 City Hint', 'City: P _ _ _ _'), ('💡 Country Hint', 'Country: F _ _ _ _ _'),
+                                   ('💡 Both Hints', 'City: P _ _ _ _\nCountry: F _ _ _ _ _'), ('📊 Score', '✅ 0 correct (0 city, 0 country, 0 by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)'),
                                    ('⏭️ Skip', '⏭️ Skipped. It was Paris in France'), ('⏭ Skip', '⏭️ Skipped. It was Paris in France')):
             with self.subTest(label=label):
                 self.setUp()

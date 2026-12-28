@@ -16,9 +16,9 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 
 | Command | What it does |
 | --- | --- |
-| `/city` (`💡 City`) | Shows the city's first letter and a blank for each other letter, like `R _ _ _`. Each word of a longer name gets its own first letter. |
-| `/country` (`💡 Country`) | Shows the same for the country. |
-| `/both` (`💡 Both`) | Shows the same for the city and the country. |
+| `/city` (`💡 City Hint`) | Shows the city's first letter and a blank for each other letter, like `R _ _ _`. Each word of a longer name gets its own first letter. |
+| `/country` (`💡 Country Hint`) | Shows the same for the country. |
+| `/both` (`💡 Both Hints`) | Shows the same for the city and the country. |
 | `/choose` (`🌍 Choose Country`) | Lets you pick the country from up to 4 options. |
 | `/skip` (`⏭️ Skip`) | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
 | `/score` (`📊 Score`) | Shows how many you got right, wrong or skipped, and your current and best streak. |
