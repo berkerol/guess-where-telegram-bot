@@ -6,6 +6,16 @@ on:
       - 'helper.py'
       - 'test_guess_where_telegram_bot_lambda_function.py'
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+      # no dependencies to install: the tests fake boto3, botocore and Telegram
+      - name: Run unit tests
+        run: python -m unittest -v
   lint:
     runs-on: ubuntu-24.04
     steps:
@@ -15,12 +25,9 @@ jobs:
           python-version: "3.12"
       - name: Install pipenv
         run: pip install pipenv
-      - name: Generate requirements.txt
-        run: pipenv requirements > requirements.txt
+      # the locked versions straight into the runner's Python; --deploy fails if Pipfile.lock is out of date
       - name: Install dependencies
-        run: pip install --no-cache-dir -r requirements.txt
-      - name: Run unit tests
-        run: python -m unittest -v
+        run: pipenv install --system --deploy
       - name: Install flake8 and pylint
         run: pip install flake8 pylint
       - name: Run flake8 on guess_where_telegram_bot.py
@@ -32,7 +39,7 @@ jobs:
       - name: Run pylint on guess_where_telegram_bot_lambda_function.py and helper.py
         run: pylint guess_where_telegram_bot_lambda_function.py helper.py --disable=C0301,C0114,C0116
   deploy:
-    needs: lint
+    needs: [test, lint]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +50,18 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       - name: Create zip file
-        run: zip guess_where_telegram_bot_lambda_function.zip guess_where_telegram_bot_lambda_function.py helper.py
+        # fixed file dates and no extra attributes: the same code always gives the same zip, so its hash can be compared
+        run: |
+          export TZ=UTC
+          touch -t 198001010000 guess_where_telegram_bot_lambda_function.py helper.py
+          zip -X guess_where_telegram_bot_lambda_function.zip guess_where_telegram_bot_lambda_function.py helper.py
       - name: Deploy to AWS Lambda
-        run: aws lambda update-function-code --function-name guess-where-telegram-bot --zip-file fileb://guess_where_telegram_bot_lambda_function.zip
+        # skipped when this exact code is already live, like the merge to master right after a branch deploy
+        run: |
+          new=$(openssl dgst -sha256 -binary guess_where_telegram_bot_lambda_function.zip | base64)
+          live=$(aws lambda get-function-configuration --function-name guess-where-telegram-bot --query CodeSha256 --output text)
+          if [ "$new" = "$live" ]; then
+            echo "This code is already live, skipping the deploy"
+          else
+            aws lambda update-function-code --function-name guess-where-telegram-bot --zip-file fileb://guess_where_telegram_bot_lambda_function.zip
+          fi

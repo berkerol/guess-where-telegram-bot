@@ -154,7 +154,7 @@ There must be at least one directory between bucket and photo directories in you
 
 ## Continuous Integration
 
-It is set up using GitHub Actions in the `lint` job in `.github/workflows/lint_and_deploy.yml`, which lints the code and runs the unit tests. To run the tests locally (they fake AWS and Telegram, so nothing needs to be set up):
+It is set up using GitHub Actions in `.github/workflows/lint_and_deploy.yml`: the `test` job runs the unit tests and the `lint` job runs flake8 and pylint, side by side. Deploy waits for both. To run the tests locally (they fake AWS and Telegram, so nothing needs to be set up):
 
 ```sh
 python3 -m unittest
@@ -162,7 +162,7 @@ python3 -m unittest
 
 ## Continuous Delivery
 
-`guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in the `deploy` job in `.github/workflows/lint_and_deploy.yml`, on every push (to any branch) that changes the bot or its tests
+`guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in the `deploy` job in `.github/workflows/lint_and_deploy.yml`, on every push (to any branch) that changes the bot or its tests. It skips the upload when the same code is already live, like the merge to `master` right after a branch deploy.
 
 ## Contribution
 
