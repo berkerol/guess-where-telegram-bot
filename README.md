@@ -154,7 +154,7 @@ There must be at least one directory between bucket and photo directories in you
 
 ## Continuous Integration
 
-It is set up using GitHub Actions in the `lint` job in `.github/workflows/lint_and_deploy.yml`, which lints the code and runs the unit tests. To run the tests locally (they fake AWS and Telegram, so nothing needs to be set up):
+It is set up using GitHub Actions in `.github/workflows/lint_and_deploy.yml`: the `test` job runs the unit tests and the `lint` job runs flake8 and pylint, side by side. Deploy waits for both. To run the tests locally (they fake AWS and Telegram, so nothing needs to be set up):
 
 ```sh
 python3 -m unittest
