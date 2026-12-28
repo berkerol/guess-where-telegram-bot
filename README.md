@@ -21,7 +21,7 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 
 | Command | What it does |
 | --- | --- |
-| `/city` (`💡 City Hint`) | Shows the city's first letter and a blank for each other letter, like `R _ _ _`. Each word of a longer name gets its own first letter. |
+| `/city` (`💡 City Hint`) | Shows the city's first letter and a blank for each other letter, like `R _ _ _`. Each word of a longer name gets its own first letter. Tap again for one more letter, up to half the name. A right guess after any hint counts as "with hints" in `/score`. |
 | `/country` (`💡 Country Hint`) | Shows the same for the country. |
 | `/both` (`💡 Both Hints`) | Shows the same for the city and the country. |
 | `/choose` (`🌍 Choose Country`) | Lets you pick the country from up to 4 options. |

@@ -76,7 +76,7 @@ CHOOSE_LABEL, SKIP_LABEL, SCORE_LABEL = '🌍 Choose Country', '⏭️ Skip', '�
 REPLY_KEYBOARD = {'keyboard': [[{'text': CITY_LABEL}, {'text': COUNTRY_LABEL}, {'text': BOTH_LABEL}],
                                [{'text': CHOOSE_LABEL}, {'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
                   'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'}
-SCORE_FIELDS = ('city', 'country', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
+SCORE_FIELDS = ('city', 'country', 'hint', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
 CB_CHOICE = 'choice:'
 CB_OLD_HINT_MENU = 'hint_'  # the inline "Which hint?" menu the keyboard replaced; old ones stay in chats
 MAX_CHOICES = 4
@@ -412,14 +412,30 @@ def open_photo(chat_id):
     return table.get_item(Key={'chat_id': str(chat_id)}).get('Item')
 
 
-def mask(name):
-    # first letter of each word and a blank per other letter; word breaks and punctuation (Baden-Baden) stay visible
-    return '  '.join(' '.join(ch if i == 0 or not ch.isalpha() else '_' for i, ch in enumerate(word)) for word in name.title().split())
+def mask(name, taps=1):
+    # first letter of each word, then one more letter per extra tap from the left, up to half the letters;
+    # word breaks and punctuation (Baden-Baden) stay visible
+    title = name.title()
+    letters = sum(ch.isalpha() for ch in title)
+    hidden = [i for i, ch in enumerate(title) if ch.isalpha() and i > 0 and not title[i - 1].isspace()]
+    shown = set(hidden[:max(0, min(taps - 1, letters // 2 - (letters - len(hidden))))])
+    masked = ''.join('_' if i in hidden and i not in shown else ch for i, ch in enumerate(title))
+    return '  '.join(' '.join(word) for word in masked.split())
 
 
 def send_hint(chat_id, parts):
     photo = open_photo(chat_id)
-    send_telegram_message(chat_id, '\n'.join(f'{part.title()}: {mask(photo[part])}' for part in parts) if photo else NO_PHOTO_TEXT)
+    if not photo:
+        send_telegram_message(chat_id, NO_PHOTO_TEXT)
+        return
+    # taps are kept on the open photo, so the next photo starts from the first letter again
+    taps = {part: int(photo.get(f'{part}_hints', 0)) + 1 for part in parts}
+    lines = [f'{part.title()}: {mask(photo[part], taps[part])}' for part in parts]
+    if all(taps[part] > 1 and mask(photo[part], taps[part]) == mask(photo[part], taps[part] - 1) for part in parts):
+        lines.append(f"No more {' or '.join(parts)} hints. Try {CHOOSE_LABEL} or {SKIP_LABEL}.")
+    else:
+        table.put_item(Item={**photo, **{f'{part}_hints': n for part, n in taps.items()}})
+    send_telegram_message(chat_id, '\n'.join(lines))
 
 
 def photo_year(file_key):
@@ -511,11 +527,11 @@ def get_score(chat_id):
 
 
 def record_result(chat_id, result):
-    # result is 'city', 'country' or 'choice' (correct), 'wrong' or 'skipped'; returns the score before and after
+    # result is 'city', 'country', 'hint' or 'choice' (correct), 'wrong' or 'skipped'; returns the score before and after
     before = get_score(chat_id)
     score = dict(before)
     score[result] += 1
-    if result in ('city', 'country', 'choice'):
+    if result in ('city', 'country', 'hint', 'choice'):
         score['streak'] += 1
         score['best_streak'] = max(score['best_streak'], score['streak'])
     else:
@@ -535,16 +551,17 @@ def streak_text(before, score):
 
 def send_score(chat_id):
     score = get_score(chat_id)
-    correct = score['city'] + score['country'] + score['choice']
-    send_telegram_message(chat_id, f"✅ {correct} correct ({score['city']} city, {score['country']} country, {score['choice']} by choice)\n"
+    correct = score['city'] + score['country'] + score['hint'] + score['choice']
+    send_telegram_message(chat_id, f"✅ {correct} correct ({score['city']} city, {score['country']} country, "
+                                   f"{score['hint']} with hints, {score['choice']} by choice)\n"
                                    f"❌ {score['wrong']} wrong · ⏭️ {score['skipped']} skipped\n"
                                    f"🔥 Streak: {score['streak']} (best {score['best_streak']})")
 
 
-def grade(chat_id, photo, result):
-    # closes the open question, records the result and returns the reply
+def grade(chat_id, photo, result, counted_as=None):
+    # closes the open question, records the result (or counted_as) and returns the reply
     table.delete_item(Key={'chat_id': str(chat_id)})
-    streak = streak_text(*record_result(chat_id, result))
+    streak = streak_text(*record_result(chat_id, counted_as or result))
     city, country = photo['city'].title(), photo['country'].title()
     if result == 'wrong':
         return f'❌ Wrong! The correct location was: {city} in {country}{streak}'
@@ -566,7 +583,8 @@ def check_location_guess(chat_id, text):
         result = 'country'
     else:
         result = 'wrong'
-    send_telegram_message(chat_id, grade(chat_id, photo, result))
+    hinted = result != 'wrong' and any(photo.get(f'{part}_hints') for part in ('city', 'country'))
+    send_telegram_message(chat_id, grade(chat_id, photo, result, 'hint' if hinted else None))
     send_random(chat_id)
 
 
