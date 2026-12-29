@@ -1,0 +1,32 @@
+on:
+  push:
+    paths:
+      - 'main.tf'
+      - '.terraform.lock.hcl'
+      - '.tflint.hcl'
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          # the latest 1.15.x, so formatting matches the version used locally
+          terraform_version: "~1.15.0"
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+      # no backend and no AWS credentials: init only downloads the provider pinned in the lock file
+      - name: Validate
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: v0.66.0
+      - name: Lint
+        env:
+          # the plugin download uses the GitHub API, which limits calls without a token
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init
+          tflint --format compact
