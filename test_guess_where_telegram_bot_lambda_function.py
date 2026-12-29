@@ -123,6 +123,7 @@ class BotTestCase(unittest.TestCase):
         TABLE.__init__()
         bot.INVOICE_LINKS.clear()
         self.calls, self.fail_methods, self.fail_code, self.bad_photos = [], set(), 400, set()
+        self.chats = {789: {'id': 789, 'type': 'private', 'first_name': 'Ana', 'username': 'stranger'}}
 
         def fake_urlopen(request):
             method = request.full_url.rsplit('/', 1)[1]
@@ -132,6 +133,8 @@ class BotTestCase(unittest.TestCase):
             if method in self.fail_methods or rejected_photo:
                 raise urllib.error.HTTPError(request.full_url, self.fail_code, 'Error', {}, None)
             result = f"https://t.me/$invoice-{payload['payload']}" if method == 'createInvoiceLink' else {'message_id': 55}
+            if method == 'getChat':
+                result = self.chats[payload['chat_id']]
             reply = {'ok': True, 'result': result}
             return contextlib.nullcontext(io.BytesIO(json.dumps(reply).encode()))
 
@@ -643,7 +646,7 @@ class PaymentTest(BotTestCase):
     def test_pack_payment_adds_photos_and_starts_the_game(self):
         self.pay('photos:10', 20)
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 789, 'text': '⭐ Thanks! 10 photos added.'}))
-        self.assertEqual(self.methods()[-1], 'sendPhoto')
+        self.assertEqual([method for method, payload in self.calls if payload.get('chat_id') == 789 and method.startswith('send')][-1], 'sendPhoto')
         self.assertEqual((self.access()['credits'], self.access()['free_used']), (10, 1))  # free photos come first
         self.assertEqual(self.access()['payments'], [{'charge_id': 'charge-photos:10', 'payload': 'photos:10', 'stars': 20, 'paid_at': mock.ANY}])
 
@@ -710,7 +713,7 @@ class PaymentTest(BotTestCase):
     def test_free_photos_reset_the_next_day(self):
         self.give(free_day='2000-01-01', free_used=3)
         self.send('/skip')
-        self.assertEqual(self.methods(), ['sendPhoto'])
+        self.assertEqual(self.methods(), ['sendPhoto', 'getChat', 'sendMessage'])
         self.assertEqual((self.access()['free_day'], self.access()['free_used']), (today(), 1))
 
     def test_free_photos_come_before_pack_photos(self):
@@ -747,6 +750,47 @@ class PaymentTest(BotTestCase):
             self.pay('photos:10', 20)
         self.assertEqual([payload['chat_id'] for method, payload in self.calls if method == 'sendMessage'], [789])
         self.assertEqual(self.access()['credits'], 10)  # the first photo was a free one
+
+    FREE_PLAY = "🆓 Free play: @stranger (789) got today's first free photo."
+
+    def owner_texts(self):
+        return [payload['text'] for method, payload in self.calls if method == 'sendMessage' and payload['chat_id'] == 555]
+
+    def test_owner_is_told_about_the_first_free_photo_of_each_day(self):
+        for guess in ('/skip', 'rome', 'rome'):
+            self.send(guess)
+        self.assertEqual(self.owner_texts(), [self.FREE_PLAY])
+        self.assertEqual([payload for method, payload in self.calls if method == 'getChat'], [{'chat_id': 789}])
+        self.setUp()
+        self.give(free_day='2000-01-01', free_used=3)
+        self.send('/skip')
+        self.assertEqual(self.owner_texts(), [self.FREE_PLAY])
+
+    def test_free_play_notice_names_players_without_a_username(self):
+        self.chats[789] = {'id': 789, 'type': 'private', 'first_name': 'Ana'}
+        self.send('/skip')
+        self.assertEqual(self.owner_texts(), ["🆓 Free play: Ana (789) got today's first free photo."])
+
+    def test_free_play_notice_survives_a_failed_name_lookup(self):
+        self.fail_methods = {'getChat'}
+        with self.assertLogs(level='WARNING'):
+            self.send('/skip')
+        self.assertEqual(self.owner_texts(), ["🆓 Free play: someone (789) got today's first free photo."])
+        self.assertEqual(self.access()['free_used'], 1)
+
+    def test_no_free_play_notice_for_packs_months_the_allowlist_or_without_an_owner(self):
+        for setup, chat in ((lambda: self.used_up(credits=5), 789), (lambda: self.give(subscribed_until=int(time.time()) + 1000), 789),
+                            (lambda: None, 123)):
+            with self.subTest(chat=chat):
+                self.setUp()
+                setup()
+                self.send('/skip', chat=chat)
+                self.assertIn('sendPhoto', self.methods())
+                self.assertEqual(self.owner_texts(), [])
+        self.setUp()
+        with mock.patch.object(bot, 'OWNER_CHAT_ID', None):
+            self.send('/skip')
+        self.assertEqual(self.methods(), ['sendPhoto'])
 
     def test_owner_id_parsing(self):
         for value, expected in (('555', 555), (' 555 ', 555), ('placeholder', None), ('', None)):

@@ -141,10 +141,11 @@ def call_telegram(method, payload):
 
 def try_call_telegram(method, payload):
     try:
-        call_telegram(method, payload)
+        return call_telegram(method, payload)
     except urllib.error.HTTPError as error:
         # e.g. a double tap or a webhook retry: "message is not modified", "query is too old"
         logger.warning('Telegram %s failed: %s', method, error)
+        return None
 
 
 def send_telegram_message(chat_id, text):
@@ -650,6 +651,8 @@ def use_photo_credit(chat_id):
     used = free_photos_used(access)
     if used < FREE_PHOTOS_PER_DAY:
         table.put_item(Item={**access, 'free_day': utc_today(), 'free_used': used + 1})
+        if used == 0:
+            tell_owner_about_free_play(chat_id)
     elif int(access.get('credits', 0)) > 0:
         table.put_item(Item={**access, 'credits': int(access['credits']) - 1})
 
@@ -701,12 +704,15 @@ def answer_pre_checkout(query):
     call_telegram('answerPreCheckoutQuery', answer)
 
 
+def display_name(user):
+    return f"@{user['username']}" if user.get('username') else user.get('first_name', 'someone')
+
+
 def tell_owner(payer, chat_id, payment, what, renewal):
     if OWNER_CHAT_ID is None:
         return
-    who = f"@{payer['username']}" if payer.get('username') else payer.get('first_name', 'someone')
     kind = '⭐ Renewal' if renewal else '⭐ New payment'
-    try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"{kind}: {payment['total_amount']} Stars for {what} from {who} ({chat_id}).\n"
+    try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"{kind}: {payment['total_amount']} Stars for {what} from {display_name(payer)} ({chat_id}).\n"
                                                                         f"Refund: /refund {chat_id} {payment['telegram_payment_charge_id']}"})
 
 
@@ -754,6 +760,14 @@ def refund_payment(text):
     table.put_item(Item=access)
     try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': f'Your payment of {stars} Stars was refunded.'})
     return f'✅ Refunded {stars} Stars to {chat_id}. {result}'
+
+
+def tell_owner_about_free_play(chat_id):
+    if OWNER_CHAT_ID is None:
+        return
+    # the photo code knows only the chat id, so the name comes from Telegram, once per player and day
+    player = try_call_telegram('getChat', {'chat_id': chat_id}) or {}
+    try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"🆓 Free play: {display_name(player)} ({chat_id}) got today's first free photo."})
 
 
 def record_payment(chat_id, payment, payer):

@@ -108,7 +108,7 @@ aws lambda update-function-configuration --region eu-central-1 --function-name g
 
 While the parameter is missing or still holds Terraform's `placeholder` value, nobody can play for free.
 
-The bot tells the owner about every payment and renewal (amount, product, payer and charge id) when `OWNER_CHAT_ID` holds the owner's chat id. It is read once when the function starts, like the allowlist:
+The bot tells the owner about every payment and renewal (amount, product, payer and charge id), and about each player's first free photo of the day (player and chat id), when `OWNER_CHAT_ID` holds the owner's chat id. It is read once when the function starts, like the allowlist:
 
 ```sh
 aws ssm put-parameter --region eu-central-1 --name /guess-where-telegram-bot/OWNER_CHAT_ID --type String --overwrite --value "111111111"
