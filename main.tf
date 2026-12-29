@@ -158,7 +158,7 @@ resource "aws_ssm_parameter" "allowed_chat_ids" {
   }
 }
 
-# the owner's chat id, told about every payment; the placeholder turns those notices off
+# the owner's chat id, told about every payment and each player's first free photo of the day; the placeholder turns those notices off
 resource "aws_ssm_parameter" "owner_chat_id" {
   name  = "/guess-where-telegram-bot/OWNER_CHAT_ID"
   type  = "String"
