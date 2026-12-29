@@ -71,13 +71,18 @@ MAX_PHOTO_ATTEMPTS = 3
 GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo is open. Send /skip to get one!'
 CITY_LABEL, COUNTRY_LABEL, BOTH_LABEL = '💡 City Hint', '💡 Country Hint', '💡 Both Hints'
-CHOOSE_LABEL, SKIP_LABEL, SCORE_LABEL = '🌍 Choose Country', '⏭️ Skip', '📊 Score'
+CHOOSE_CITY_LABEL, CHOOSE_LABEL = '🏙️ Choose City', '🌍 Choose Country'
+SKIP_LABEL, SCORE_LABEL = '⏭️ Skip', '📊 Score'
 # shown where the phone keyboard is; tapping the text field still opens the normal keyboard for typing a guess
 REPLY_KEYBOARD = {'keyboard': [[{'text': CITY_LABEL}, {'text': COUNTRY_LABEL}, {'text': BOTH_LABEL}],
-                               [{'text': CHOOSE_LABEL}, {'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
+                               [{'text': CHOOSE_CITY_LABEL}, {'text': CHOOSE_LABEL}],
+                               [{'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
                   'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'}
-SCORE_FIELDS = ('city', 'country', 'hint', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
-CB_CHOICE = 'choice:'
+SCORE_FIELDS = ('city', 'country', 'hint', 'city_choice', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
+CB_CHOICE, CB_CITY_CHOICE = 'choice:', 'city_choice:'
+# per part: its button, the open photo's field for the options, the button data prefix and the score field for a right pick;
+# country keeps the names it had before city choices, so open photos and scores from then still work
+CHOICES = {'city': (CHOOSE_CITY_LABEL, 'city_choices', CB_CITY_CHOICE, 'city_choice'), 'country': (CHOOSE_LABEL, 'choices', CB_CHOICE, 'choice')}
 CB_OLD_HINT_MENU = 'hint_'  # the inline "Which hint?" menu the keyboard replaced; old ones stay in chats
 MAX_CHOICES = 4
 HINTS = {'/city': (CITY_LABEL, ('city',)), '/country': (COUNTRY_LABEL, ('country',)), '/both': (BOTH_LABEL, ('city', 'country'))}
@@ -433,7 +438,8 @@ def send_hint(chat_id, parts):
     taps = {part: int(photo.get(f'{part}_hints', 0)) + 1 for part in parts}
     lines = [f'{part.title()}: {mask(photo[part], taps[part])}' for part in parts]
     if all(taps[part] > 1 and mask(photo[part], taps[part]) == mask(photo[part], taps[part] - 1) for part in parts):
-        lines.append(f"No more {' or '.join(parts)} hints. Try {CHOOSE_LABEL} or {SKIP_LABEL}.")
+        buttons = [CHOICES[part][0] for part in parts] + [SKIP_LABEL]
+        lines.append(f"No more {' or '.join(parts)} hints. Try {', '.join(buttons[:-1])} or {buttons[-1]}.")
     else:
         table.put_item(Item={**photo, **{f'{part}_hints': n for part, n in taps.items()}})
     send_telegram_message(chat_id, '\n'.join(lines))
@@ -444,57 +450,64 @@ def photo_year(file_key):
     return year if len(year) == 4 and year.isdigit() else None
 
 
-def country_choices(chat_id, photo):
-    # the photo's country plus up to 3 others from the filter, same year first: one trip's countries are the likeliest mix-ups
-    files, _ = get_files(current_filter(chat_id))
-    names, by_year = {}, {}
-    for file_key in files:
-        _, country = helper.extract_city_and_country(file_key, S3_BUCKET_PREFIX)
-        names.setdefault(country.lower(), country)
-        by_year.setdefault(photo_year(file_key), set()).add(country.lower())
-    answer = photo['country']
-    year = photo_year(photo.get('key', ''))
-    same_year = sorted(by_year.get(year, set()) - {answer}) if year else []
-    others = sorted(set(names) - {answer} - set(same_year))
-    wrong = random.sample(same_year, min(MAX_CHOICES - 1, len(same_year)))
-    wrong += random.sample(others, min(MAX_CHOICES - 1 - len(wrong), len(others)))
-    choices = [names.get(answer, answer.title())] + [names[country] for country in wrong]
+def pick_choices(chat_id, photo, part):
+    # the photo's city or country plus up to 3 others from the filter, likeliest mix-ups first:
+    # for a city the same country's cities, then (for both) the same year's, since one trip's places get mixed up
+    answer, year = photo[part], photo_year(photo.get('key', ''))
+    names, tier = {}, {}
+    for file_key in get_files(current_filter(chat_id))[0]:
+        city, country = helper.extract_city_and_country(file_key, S3_BUCKET_PREFIX)
+        name = city if part == 'city' else country
+        names.setdefault(name.lower(), name)
+        rank = 0 if part == 'city' and country.lower() == photo['country'] else 1 if year and photo_year(file_key) == year else 2
+        tier[name.lower()] = min(rank, tier.get(name.lower(), 2))
+    tier.pop(answer, None)
+    wrong = []
+    for rank in (0, 1, 2):
+        pool = sorted(name for name, r in tier.items() if r == rank)
+        wrong += random.sample(pool, min(MAX_CHOICES - 1 - len(wrong), len(pool)))
+    choices = [names.get(answer, answer.title())] + [names[name] for name in wrong]
     random.shuffle(choices)
     return choices
 
 
-def send_country_choices(chat_id):
+def send_choices(chat_id, part):
     photo = open_photo(chat_id)
     if not photo:
         send_telegram_message(chat_id, NO_PHOTO_TEXT)
         return
-    choices = photo.get('choices') or country_choices(chat_id, photo)
+    _, field, prefix, _ = CHOICES[part]
+    choices = photo.get(field) or pick_choices(chat_id, photo, part)
     if len(choices) < 2:
-        send_telegram_message(chat_id, "Your filter has only one country, so there's nothing to choose from.")
+        send_telegram_message(chat_id, f"Your filter has only one {part}, so there's nothing to choose from.")
         return
-    if 'choices' not in photo:
+    if field not in photo:
         # saved with the open question: tapping again shows the same options, and the next photo drops them
-        table.put_item(Item={**photo, 'choices': choices})
-    buttons = [{'text': choice, 'callback_data': f'{CB_CHOICE}{i}'} for i, choice in enumerate(choices)]
+        table.put_item(Item={**photo, field: choices})
+    buttons = [{'text': choice, 'callback_data': f'{prefix}{i}'} for i, choice in enumerate(choices)]
     keyboard = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    call_telegram('sendMessage', {'chat_id': chat_id, 'text': 'Which country?', 'reply_markup': {'inline_keyboard': keyboard}})
+    call_telegram('sendMessage', {'chat_id': chat_id, 'text': f'Which {part}?', 'reply_markup': {'inline_keyboard': keyboard}})
 
 
-def handle_choice_callback(callback_query):
+def handle_choice_callback(callback_query, part):
     answer_callback(callback_query)
     message = callback_query.get('message')
     if not message:
         return
     chat_id = message['chat']['id']
     photo = open_photo(chat_id)
-    options = {f'{CB_CHOICE}{i}': choice for i, choice in enumerate((photo or {}).get('choices', []))}
+    label, field, prefix, score_field = CHOICES[part]
+    options = {f'{prefix}{i}': choice for i, choice in enumerate((photo or {}).get(field, []))}
     picked = options.get(callback_query.get('data'))
     if not photo:
         text = NO_PHOTO_TEXT
     elif picked is None:
-        text = f'These options were for an earlier photo. Tap {CHOOSE_LABEL} again.'
+        text = f'These options were for an earlier photo. Tap {label} again.'
+    elif picked.lower() != photo[part]:
+        text = grade(chat_id, photo, 'wrong')
     else:
-        text = grade(chat_id, photo, 'choice' if picked.lower() == photo['country'] else 'wrong')
+        # the reply for a right city pick is the one for a typed city; the score keeps picks apart
+        text = grade(chat_id, photo, 'city' if part == 'city' else 'choice', score_field)
     try_call_telegram('editMessageText', {'chat_id': chat_id, 'message_id': message['message_id'], 'text': text})
     if photo and picked is not None:
         send_random(chat_id)
@@ -505,7 +518,9 @@ def handle_callback(callback_query):
     if data.startswith(CB_OLD_HINT_MENU):
         answer_callback(callback_query, 'This menu is gone. Use the buttons under the text field.')
     elif data.startswith(CB_CHOICE):
-        handle_choice_callback(callback_query)
+        handle_choice_callback(callback_query, 'country')
+    elif data.startswith(CB_CITY_CHOICE):
+        handle_choice_callback(callback_query, 'city')
     elif data.startswith(CB_COUNTRY) or data in (CB_ALL_COUNTRIES, CB_COUNTRIES_DONE, CB_YEARS):
         handle_country_callback(callback_query)
     else:
@@ -528,11 +543,11 @@ def get_score(chat_id):
 
 
 def record_result(chat_id, result):
-    # result is 'city', 'country', 'hint' or 'choice' (correct), 'wrong' or 'skipped'; returns the score before and after
+    # result is 'city', 'country', 'hint', 'city_choice' or 'choice' (correct), 'wrong' or 'skipped'; returns the score before and after
     before = get_score(chat_id)
     score = dict(before)
     score[result] += 1
-    if result in ('city', 'country', 'hint', 'choice'):
+    if result in ('city', 'country', 'hint', 'city_choice', 'choice'):
         score['streak'] += 1
         score['best_streak'] = max(score['best_streak'], score['streak'])
     else:
@@ -552,9 +567,9 @@ def streak_text(before, score):
 
 def send_score(chat_id):
     score = get_score(chat_id)
-    correct = score['city'] + score['country'] + score['hint'] + score['choice']
+    correct = score['city'] + score['country'] + score['hint'] + score['city_choice'] + score['choice']
     send_telegram_message(chat_id, f"✅ {correct} correct ({score['city']} city, {score['country']} country, "
-                                   f"{score['hint']} with hints, {score['choice']} by choice)\n"
+                                   f"{score['hint']} with hints, {score['city_choice']} city by choice, {score['choice']} country by choice)\n"
                                    f"❌ {score['wrong']} wrong · ⏭️ {score['skipped']} skipped\n"
                                    f"🔥 Streak: {score['streak']} (best {score['best_streak']})")
 
@@ -858,7 +873,9 @@ def send_random(chat_id):
 # Keys drop the emoji variation selector (U+FE0F), so a label matches whether or not a client keeps it.
 COMMANDS = {key.replace('\ufe0f', ''): handler for key, handler in (
     ('/start', skip_photo), ('/skip', skip_photo), (SKIP_LABEL, skip_photo),
-    ('/score', send_score), (SCORE_LABEL, send_score), ('/choose', send_country_choices), (CHOOSE_LABEL, send_country_choices),
+    ('/score', send_score), (SCORE_LABEL, send_score),
+    ('/choose', partial(send_choices, part='country')), (CHOOSE_LABEL, partial(send_choices, part='country')),
+    ('/choosecity', partial(send_choices, part='city')), (CHOOSE_CITY_LABEL, partial(send_choices, part='city')),
     ('/terms', send_terms), ('/paysupport', send_paysupport),
     *((key, partial(send_hint, parts=parts)) for command, (label, parts) in HINTS.items() for key in (command, label)))}
 

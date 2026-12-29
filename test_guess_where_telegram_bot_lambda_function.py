@@ -1017,25 +1017,25 @@ class HintAndSkipTest(BotTestCase):
 
     def test_each_tap_shows_one_more_letter_up_to_half(self):
         self.open_photo('rome', 'italy')
-        self.assertEqual(self.hints('💡 City Hint', 3), ['City: R _ _ _', 'City: R o _ _', 'City: R o _ _\nNo more city hints. Try 🌍 Choose Country or ⏭️ Skip.'])
+        self.assertEqual(self.hints('💡 City Hint', 3), ['City: R _ _ _', 'City: R o _ _', 'City: R o _ _\nNo more city hints. Try 🏙️ Choose City or ⏭️ Skip.'])
 
     def test_long_names_stop_at_half_their_letters(self):
         # 21 letters: the 4 word starts plus 6 more from the left
         self.open_photo('rothenburg ob der tauber', 'germany')
         texts = self.hints('/city', 8)
         self.assertEqual(texts[6], 'City: R o t h e n b _ _ _  O _  D _ _  T _ _ _ _ _')
-        self.assertEqual(texts[7], texts[6] + '\nNo more city hints. Try 🌍 Choose Country or ⏭️ Skip.')
+        self.assertEqual(texts[7], texts[6] + '\nNo more city hints. Try 🏙️ Choose City or ⏭️ Skip.')
 
     def test_punctuation_is_skipped_when_revealing(self):
         self.open_photo('baden-baden', 'germany')
-        self.assertEqual(self.hints('/city', 6)[4:], ['City: B a d e n - _ _ _ _ _', 'City: B a d e n - _ _ _ _ _\nNo more city hints. Try 🌍 Choose Country or ⏭️ Skip.'])
+        self.assertEqual(self.hints('/city', 6)[4:], ['City: B a d e n - _ _ _ _ _', 'City: B a d e n - _ _ _ _ _\nNo more city hints. Try 🏙️ Choose City or ⏭️ Skip.'])
 
     def test_city_and_country_hints_count_separately(self):
         self.open_photo('rome', 'italy')
         self.send_text('💡 City Hint')
         self.assertEqual(self.hints('💡 Both Hints', 3), [
             'City: R _ _ _', 'City: R o _ _\nCountry: I _ _ _ _', 'City: R o _ _\nCountry: I t _ _ _',
-            'City: R o _ _\nCountry: I t _ _ _\nNo more city or country hints. Try 🌍 Choose Country or ⏭️ Skip.'])
+            'City: R o _ _\nCountry: I t _ _ _\nNo more city or country hints. Try 🏙️ Choose City, 🌍 Choose Country or ⏭️ Skip.'])
 
     def test_old_hint_menu_buttons_point_to_the_keyboard(self):
         # "Which hint?" menus sent before the change stay in chats
@@ -1091,13 +1091,13 @@ class ScoreTest(BotTestCase):
         self.open_photo('paris', 'france')
         self.send_text('paris')
         self.assertEqual([payload['text'] for method, payload in self.calls if method == 'sendMessage'], ['✅ Correct!', '✅ Correct! 🔥 2 in a row, new best!'])
-        self.assertEqual(self.score(), {'choice': 0, 'hint': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
+        self.assertEqual(self.score(), {'city_choice': 0, 'choice': 0, 'hint': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 2, 'best_streak': 2})
 
     def test_country_guess_counts_as_country(self):
         self.open_photo('rome', 'italy')
         self.send_text('italy')
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '✅ Correct! City was Rome'}))
-        self.assertEqual(self.score(), {'choice': 0, 'hint': 0, 'city': 0, 'country': 1, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
+        self.assertEqual(self.score(), {'city_choice': 0, 'choice': 0, 'hint': 0, 'city': 0, 'country': 1, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
 
     def test_correct_guess_after_a_hint_counts_with_hints(self):
         for guess, reply in (('rome', '✅ Correct!'), ('italy', '✅ Correct! City was Rome')):
@@ -1107,7 +1107,7 @@ class ScoreTest(BotTestCase):
                 self.send_text('💡 Country Hint')
                 self.send_text(guess)
                 self.assertEqual([payload['text'] for method, payload in self.calls if method == 'sendMessage'][1], reply)
-                self.assertEqual(self.score(), {'choice': 0, 'hint': 1, 'city': 0, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
+                self.assertEqual(self.score(), {'city_choice': 0, 'choice': 0, 'hint': 1, 'city': 0, 'country': 0, 'wrong': 0, 'skipped': 0, 'streak': 1, 'best_streak': 1})
 
     def test_wrong_guess_after_a_hint_counts_as_wrong(self):
         self.open_photo('rome', 'italy')
@@ -1120,7 +1120,7 @@ class ScoreTest(BotTestCase):
         self.open_photo('rome', 'italy')
         self.send_text('paris')
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '❌ Wrong! The correct location was: Rome in Italy\n💔 Your streak of 3 ended (best 5)'}))
-        self.assertEqual(self.score(), {'choice': 0, 'hint': 0, 'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
+        self.assertEqual(self.score(), {'city_choice': 0, 'choice': 0, 'hint': 0, 'city': 3, 'country': 0, 'wrong': 1, 'skipped': 0, 'streak': 0, 'best_streak': 5})
 
     def test_skip_counts_and_resets_streak(self):
         self.set_score(city=2, country=0, wrong=0, skipped=0, streak=2, best_streak=2)
@@ -1128,7 +1128,7 @@ class ScoreTest(BotTestCase):
         self.open_photo('paris', 'france')
         self.send_text('/skip')
         self.assertEqual(self.calls[0], ('sendMessage', {'chat_id': 123, 'text': '⏭️ Skipped. It was Paris in France\n💔 Your streak of 2 ended (best 2)'}))
-        self.assertEqual(self.score(), {'choice': 0, 'hint': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 1, 'streak': 0, 'best_streak': 2})
+        self.assertEqual(self.score(), {'city_choice': 0, 'choice': 0, 'hint': 0, 'city': 2, 'country': 0, 'wrong': 0, 'skipped': 1, 'streak': 0, 'best_streak': 2})
 
     def test_new_best_is_announced_only_above_the_old_best(self):
         for streak, best, expected in ((12, 12, '✅ Correct! 🔥 13 in a row, new best!'), (3, 12, '✅ Correct! 🔥 4 in a row'), (0, 5, '✅ Correct!')):
@@ -1147,14 +1147,19 @@ class ScoreTest(BotTestCase):
 
     def test_score_command_shows_totals(self):
         # real DynamoDB returns numbers as Decimal
-        self.set_score(city=Decimal(31), country=Decimal(11), hint=Decimal(3), choice=Decimal(5), wrong=Decimal(18), skipped=Decimal(5), streak=Decimal(4), best_streak=Decimal(12))
+        self.set_score(city=Decimal(31), country=Decimal(11), hint=Decimal(3), city_choice=Decimal(2), choice=Decimal(5), wrong=Decimal(18), skipped=Decimal(5), streak=Decimal(4), best_streak=Decimal(12))
         self.send_text('/score')
         self.assertEqual(self.calls, [('sendMessage', {'chat_id': 123, 'text':
-                                       '✅ 50 correct (31 city, 11 country, 3 with hints, 5 by choice)\n❌ 18 wrong · ⏭️ 5 skipped\n🔥 Streak: 4 (best 12)'})])
+                                       '✅ 52 correct (31 city, 11 country, 3 with hints, 2 city by choice, 5 country by choice)\n❌ 18 wrong · ⏭️ 5 skipped\n🔥 Streak: 4 (best 12)'})])
+
+    def test_score_from_before_city_choices_counts_none(self):
+        self.set_score(city=3, choice=2, streak=1, best_streak=4)
+        self.send_text('/score')
+        self.assertTrue(self.calls[0][1]['text'].startswith('✅ 5 correct (3 city, 0 country, 0 with hints, 0 city by choice, 2 country by choice)'))
 
     def test_score_starts_at_zero(self):
         self.send_text('/score')
-        self.assertEqual(self.calls[0][1]['text'], '✅ 0 correct (0 city, 0 country, 0 with hints, 0 by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)')
+        self.assertEqual(self.calls[0][1]['text'], '✅ 0 correct (0 city, 0 country, 0 with hints, 0 city by choice, 0 country by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)')
 
 
 class ChooseCountryTest(BotTestCase):
@@ -1190,12 +1195,76 @@ class ChooseCountryTest(BotTestCase):
         self.assertEqual((payload['chat_id'], payload['message_id']), (123, 77))
         return payload
 
-    def shown(self):
+    def shown(self, prefix='choice:'):
         keyboard = self.last_sent()['reply_markup']['inline_keyboard']
         self.assertTrue(all(len(row) <= 2 for row in keyboard))
         buttons = [b for row in keyboard for b in row]
-        self.assertEqual([b['callback_data'] for b in buttons], [f'choice:{i}' for i in range(len(buttons))])
+        self.assertEqual([b['callback_data'] for b in buttons], [f'{prefix}{i}' for i in range(len(buttons))])
         return [b['text'] for b in buttons]
+
+    EARLIER_CITY = 'These options were for an earlier photo. Tap 🏙️ Choose City again.'
+
+    def choose_city(self):
+        return self.send_text('🏙️ Choose City')
+
+    def test_offers_photo_city_then_same_country_then_same_year_cities(self):
+        # Aachen and Amsterdam sort before Italy's cities, so ignoring the country would pick them
+        self.cache('2018/Italy/Rome', '2018/Italy/Milano', '2022/Italy/Bari', '2018/Austria/Aachen', '2018/France/Paris', '2022/Netherlands/Amsterdam')
+        self.open_photo()
+        self.assertEqual(self.choose_city()['statusCode'], 200)
+        self.assertEqual(self.last_sent()['text'], 'Which city?')
+        self.assertEqual(set(self.shown('city_choice:')), {'Rome', 'Milano', 'Bari', 'Aachen'})
+        self.assertEqual(TABLE.items['123']['city_choices'], self.shown('city_choice:'))
+
+    def test_choosecity_command_works_like_the_button(self):
+        self.cache('2018/Italy/Rome', '2018/Italy/Milano')
+        self.open_photo()
+        self.send_text('/choosecity')
+        self.assertEqual(self.last_sent()['text'], 'Which city?')
+        self.assertEqual(set(self.shown('city_choice:')), {'Rome', 'Milano'})
+
+    def test_filter_with_one_city_has_nothing_to_choose(self):
+        self.cache('2018/Italy/Rome', '2022/Italy/Rome')
+        self.open_photo()
+        self.choose_city()
+        self.assertEqual(self.last_sent(), {'chat_id': 123, 'text': "Your filter has only one city, so there's nothing to choose from."})
+        self.assertNotIn('city_choices', TABLE.items['123'])
+
+    def test_choose_city_without_open_photo(self):
+        self.choose_city()
+        self.assertEqual(self.last_sent(), {'chat_id': 123, 'text': 'No photo is open. Send /skip to get one!'})
+
+    def test_city_and_country_options_are_kept_apart(self):
+        self.open_photo(choices=['France', 'Italy'], city_choices=['Milano', 'Rome'])
+        self.choose_city()
+        self.assertEqual(self.shown('city_choice:'), ['Milano', 'Rome'])
+        self.choose()
+        self.assertEqual(self.shown(), ['France', 'Italy'])
+        self.assertEqual(S3.puts, [])
+
+    def test_correct_city_choice_counts_as_city_by_choice(self):
+        TABLE.items['123_score'] = {'chat_id': '123_score', 'streak': 2, 'best_streak': 5, 'city': 2}
+        self.open_photo(city_choices=['Milano', 'Rome'], city_hints=1)
+        self.tap('city_choice:1')
+        self.assertEqual(self.last_edit(), {'chat_id': 123, 'message_id': 77, 'text': '✅ Correct! 🔥 3 in a row'})
+        score = TABLE.items['123_score']
+        self.assertEqual((score['city_choice'], score['choice'], score['hint'], score['streak']), (1, 0, 0, 3))
+        self.assertNotIn('city_choices', TABLE.items['123'])  # a fresh photo replaced the answered one
+
+    def test_wrong_city_choice_counts_as_wrong(self):
+        self.open_photo(city_choices=['Milano', 'Rome'])
+        self.tap('city_choice:0')
+        self.assertEqual(self.last_edit()['text'], '❌ Wrong! The correct location was: Rome in Italy')
+        self.assertEqual((TABLE.items['123_score']['wrong'], TABLE.items['123_score']['city_choice']), (1, 0))
+
+    def test_city_buttons_from_an_earlier_photo_are_not_graded(self):
+        for photo, data in (({'choices': ['France', 'Italy']}, 'city_choice:0'), ({'city_choices': ['Milano', 'Rome']}, 'city_choice:2')):
+            with self.subTest(photo=photo, data=data):
+                self.setUp()
+                self.open_photo(**photo)
+                self.tap(data)
+                self.assertEqual(self.last_edit()['text'], self.EARLIER_CITY)
+                self.assertNotIn('123_score', TABLE.items)
 
     def test_offers_photo_country_and_others_from_the_same_year_first(self):
         # other years' countries sort first, so ignoring the year would pick them
@@ -1352,12 +1421,13 @@ class ReplyKeyboardTest(BotTestCase):
         self.assertEqual(method, 'sendPhoto')
         self.assertEqual(payload['reply_markup'], {
             'keyboard': [[{'text': '💡 City Hint'}, {'text': '💡 Country Hint'}, {'text': '💡 Both Hints'}],
-                         [{'text': '🌍 Choose Country'}, {'text': '⏭️ Skip'}, {'text': '📊 Score'}]],
+                         [{'text': '🏙️ Choose City'}, {'text': '🌍 Choose Country'}],
+                         [{'text': '⏭️ Skip'}, {'text': '📊 Score'}]],
             'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'})
 
     def test_buttons_work_like_their_commands(self):
         for label, first_reply in (('💡 City Hint', 'City: P _ _ _ _'), ('💡 Country Hint', 'Country: F _ _ _ _ _'),
-                                   ('💡 Both Hints', 'City: P _ _ _ _\nCountry: F _ _ _ _ _'), ('📊 Score', '✅ 0 correct (0 city, 0 country, 0 with hints, 0 by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)'),
+                                   ('💡 Both Hints', 'City: P _ _ _ _\nCountry: F _ _ _ _ _'), ('📊 Score', '✅ 0 correct (0 city, 0 country, 0 with hints, 0 city by choice, 0 country by choice)\n❌ 0 wrong · ⏭️ 0 skipped\n🔥 Streak: 0 (best 0)'),
                                    ('⏭️ Skip', '⏭️ Skipped. It was Paris in France'), ('⏭ Skip', '⏭️ Skipped. It was Paris in France')):
             with self.subTest(label=label):
                 self.setUp()
