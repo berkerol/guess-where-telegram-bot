@@ -160,6 +160,14 @@ It is set up using GitHub Actions in `.github/workflows/lint_and_deploy.yml`: th
 python3 -m unittest
 ```
 
+`.github/workflows/terraform.yml` checks `main.tf` when it, the lock file or `.tflint.hcl` changes: `terraform fmt`, `terraform validate` (without AWS credentials) and [TFLint](https://github.com/terraform-linters/tflint) with its AWS rules. To run them locally:
+
+```sh
+terraform fmt -check -recursive
+terraform validate
+tflint --init && tflint
+```
+
 ## Continuous Delivery
 
 `guess_where_telegram_bot_lambda_function.py` is deployed to AWS Lambda automatically using GitHub Actions in the `deploy` job in `.github/workflows/lint_and_deploy.yml`, on every push (to any branch) that changes the bot or its tests. It skips the upload when the same code is already live, like the merge to `master` right after a branch deploy.

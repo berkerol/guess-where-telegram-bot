@@ -1,3 +1,13 @@
+terraform {
+  required_version = ">= 1.15"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.93"
+    }
+  }
+}
+
 provider "aws" {
   region = "eu-central-1"
 }
@@ -84,19 +94,19 @@ data "aws_iam_policy_document" "ssm_get_parameter_policy" {
 }
 
 resource "aws_lambda_function" "lambda_function" {
-  function_name  = "arn:aws:lambda:eu-central-1:643987649376:function:guess-where-telegram-bot"
-  role           = aws_iam_role.iam_role.arn
-  handler        = "guess_where_telegram_bot_lambda_function.lambda_handler"
-  runtime        = "python3.12"
-  architectures  = ["arm64"]
-  timeout        = 60
-  filename       = "placeholder.zip"
-  layers         = ["arn:aws:lambda:eu-central-1:187925254637:layer:AWS-Parameters-and-Secrets-Lambda-Extension-Arm64:12"]
+  function_name = "arn:aws:lambda:eu-central-1:643987649376:function:guess-where-telegram-bot"
+  role          = aws_iam_role.iam_role.arn
+  handler       = "guess_where_telegram_bot_lambda_function.lambda_handler"
+  runtime       = "python3.12"
+  architectures = ["arm64"]
+  timeout       = 60
+  filename      = "placeholder.zip"
+  layers        = ["arn:aws:lambda:eu-central-1:187925254637:layer:AWS-Parameters-and-Secrets-Lambda-Extension-Arm64:12"]
 
   environment {
     variables = {
-      S3_BUCKET = var.bucket_name
-      S3_BUCKET_PREFIX = "Photos/"
+      S3_BUCKET                              = var.bucket_name
+      S3_BUCKET_PREFIX                       = "Photos/"
       PARAMETERS_SECRETS_EXTENSION_LOG_LEVEL = "WARN"
     }
   }
