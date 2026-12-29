@@ -19,7 +19,8 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 | `/city` (`💡 City Hint`) | Shows the city's first letter and a blank for each other letter, like `R _ _ _`. Each word of a longer name gets its own first letter. Tap again for one more letter, up to half the name. A right guess after any hint counts as "with hints" in `/score`. |
 | `/country` (`💡 Country Hint`) | Shows the same for the country. |
 | `/both` (`💡 Both Hints`) | Shows the same for the city and the country. |
-| `/choose` (`🌍 Choose Country`) | Lets you pick the country from up to 4 options. |
+| `/choosecity` (`🏙️ Choose City`) | Lets you pick the city from up to 4 options, cities from the same country first. A right pick counts as "city by choice" in `/score`. |
+| `/choose` (`🌍 Choose Country`) | Lets you pick the country from up to 4 options, countries from the same year first. A right pick counts as "country by choice" in `/score`. |
 | `/skip` (`⏭️ Skip`) | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
 | `/score` (`📊 Score`) | Shows how many you got right, wrong or skipped, and your current and best streak. |
 | `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸` (`◂ Years` goes back). Each button shows how many photos it holds. |
