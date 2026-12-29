@@ -1422,7 +1422,7 @@ class ReplyKeyboardTest(BotTestCase):
         self.assertEqual(payload['reply_markup'], {
             'keyboard': [[{'text': '💡 City Hint'}, {'text': '💡 Country Hint'}, {'text': '💡 Both Hints'}],
                          [{'text': '🏙️ Choose City'}, {'text': '🌍 Choose Country'}],
-                         [{'text': '⏭️ Skip'}, {'text': '📊 Score'}]],
+                         [{'text': '⏭️ Skip'}, {'text': '📊 Score'}, {'text': '🔍 Filter'}]],
             'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'})
 
     def test_buttons_work_like_their_commands(self):
@@ -1435,6 +1435,16 @@ class ReplyKeyboardTest(BotTestCase):
                 self.send_text(label)
                 self.assertEqual(self.calls[0][1]['text'], first_reply)
                 self.assertEqual(TABLE.items.get('123_score', {}).get('wrong', 0), 0)  # never graded as a guess
+
+    def test_filter_button_opens_the_filter_menu(self):
+        self.send_text('/filter')
+        by_command = self.calls
+        self.assertEqual(by_command[-1][0], 'editMessageText')  # the "Counting photos" message becomes the menu
+        self.assertIn('inline_keyboard', by_command[-1][1]['reply_markup'])
+        self.setUp()
+        self.send_text('🔍 Filter')
+        self.assertEqual(self.calls, by_command)
+        self.assertNotIn('123_score', TABLE.items)  # never graded as a guess
 
 
 if __name__ == '__main__':

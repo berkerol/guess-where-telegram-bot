@@ -28,7 +28,7 @@ Play it on Telegram: [@berkerolPhotoBot](https://t.me/berkerolPhotoBot)
 | `/choose` (`🌍 Choose Country`) | Lets you pick the country from up to 4 options, countries from the same year first. A right pick counts as "country by choice" in `/score`. |
 | `/skip` (`⏭️ Skip`) | Reveals the answer and sends the next photo. With no photo open, it just sends one. |
 | `/score` (`📊 Score`) | Shows how many you got right, wrong or skipped, and your current and best streak. |
-| `/filter` | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸` (`◂ Years` goes back). Each button shows how many photos it holds. |
+| `/filter` (`🔍 Filter`) | Shows the current filter and lets you pick years with buttons, then narrow them down to countries with `Countries ▸` (`◂ Years` goes back). Each button shows how many photos it holds. |
 | `/terms` | Shows the terms and privacy note. |
 | `/paysupport` | Shows how to get help with a payment. |
 
