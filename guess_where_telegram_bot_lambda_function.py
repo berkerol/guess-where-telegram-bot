@@ -72,11 +72,11 @@ GUESS_LIKE_MEDIA = ('sticker', 'photo', 'voice')
 NO_PHOTO_TEXT = 'No photo is open. Send /skip to get one!'
 CITY_LABEL, COUNTRY_LABEL, BOTH_LABEL = '💡 City Hint', '💡 Country Hint', '💡 Both Hints'
 CHOOSE_CITY_LABEL, CHOOSE_LABEL = '🏙️ Choose City', '🌍 Choose Country'
-SKIP_LABEL, SCORE_LABEL = '⏭️ Skip', '📊 Score'
+SKIP_LABEL, SCORE_LABEL, FILTER_LABEL = '⏭️ Skip', '📊 Score', '🔍 Filter'
 # shown where the phone keyboard is; tapping the text field still opens the normal keyboard for typing a guess
 REPLY_KEYBOARD = {'keyboard': [[{'text': CITY_LABEL}, {'text': COUNTRY_LABEL}, {'text': BOTH_LABEL}],
                                [{'text': CHOOSE_CITY_LABEL}, {'text': CHOOSE_LABEL}],
-                               [{'text': SKIP_LABEL}, {'text': SCORE_LABEL}]],
+                               [{'text': SKIP_LABEL}, {'text': SCORE_LABEL}, {'text': FILTER_LABEL}]],
                   'resize_keyboard': True, 'is_persistent': True, 'input_field_placeholder': 'Type the city or country'}
 SCORE_FIELDS = ('city', 'country', 'hint', 'city_choice', 'choice', 'wrong', 'skipped', 'streak', 'best_streak')
 CB_CHOICE, CB_CITY_CHOICE = 'choice:', 'city_choice:'
@@ -873,7 +873,7 @@ def send_random(chat_id):
 # Keys drop the emoji variation selector (U+FE0F), so a label matches whether or not a client keeps it.
 COMMANDS = {key.replace('\ufe0f', ''): handler for key, handler in (
     ('/start', skip_photo), ('/skip', skip_photo), (SKIP_LABEL, skip_photo),
-    ('/score', send_score), (SCORE_LABEL, send_score),
+    ('/score', send_score), (SCORE_LABEL, send_score), (FILTER_LABEL, send_filter_menu),
     ('/choose', partial(send_choices, part='country')), (CHOOSE_LABEL, partial(send_choices, part='country')),
     ('/choosecity', partial(send_choices, part='city')), (CHOOSE_CITY_LABEL, partial(send_choices, part='city')),
     ('/terms', send_terms), ('/paysupport', send_paysupport),
