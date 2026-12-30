@@ -100,6 +100,7 @@ resource "aws_lambda_function" "lambda_function" {
   runtime       = "python3.12"
   architectures = ["arm64"]
   timeout       = 60
+  memory_size   = 256 # CPU grows with memory; 128 MB peaked at 114 MB with little CPU to read the photo list
   filename      = "placeholder.zip"
   layers        = ["arn:aws:lambda:eu-central-1:187925254637:layer:AWS-Parameters-and-Secrets-Lambda-Extension-Arm64:12"]
 
