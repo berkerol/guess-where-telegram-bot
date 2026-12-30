@@ -1,3 +1,4 @@
+import copy
 import hmac
 import json
 import logging
@@ -51,6 +52,7 @@ INVOICE_LINKS = {}  # payload: invoice link, created once per Lambda copy
 PRICES_TEXT = ('⭐ 500 a month for unlimited photos (renews until you cancel), or a photo pack at ⭐ 2 per photo.\n'
                'By paying you agree to the /terms.')
 FREE_PHOTOS_PER_DAY = 3  # for chats without a month, reset at midnight UTC
+ACCESS_SAVE_ATTEMPTS = 5  # saves of one chat's access record that clash before the update fails and Telegram resends it
 OUT_OF_PHOTOS_TEXT = f"You've used today's {FREE_PHOTOS_PER_DAY} free photos. Come back tomorrow, or get more now:\n" + PRICES_TEXT
 PACK_USED_UP_TEXT = f"You've used all your pack photos and today's {FREE_PHOTOS_PER_DAY} free photos. Come back tomorrow, or get more now:\n" + PRICES_TEXT
 MONTH_ENDED_TEXT = f"Your month has ended and today's {FREE_PHOTOS_PER_DAY} free photos are used. Come back tomorrow, or get more now:\n" + PRICES_TEXT
@@ -637,6 +639,25 @@ def paid_access(chat_id):
     return table.get_item(Key={'chat_id': f'{chat_id}_access'}).get('Item', {})
 
 
+def change_access(chat_id, change, attempts=ACCESS_SAVE_ATTEMPTS):
+    # every save of the access record goes through here: it is saved only if nobody saved it since it was read, else read
+    # and changed again, so a photo, a payment and a refund at the same moment can't undo each other; change must not send anything
+    access = paid_access(chat_id) or {'chat_id': f'{chat_id}_access'}
+    before = copy.deepcopy(access)
+    result = change(access)
+    if access == before:
+        return result
+    version = int(before.get('version', 0))
+    try:
+        table.put_item(Item={**access, 'version': version + 1}, ConditionExpression='attribute_not_exists(#version) OR #version = :version',
+                       ExpressionAttributeNames={'#version': 'version'}, ExpressionAttributeValues={':version': version})
+    except ClientError as error:
+        if error.response['Error']['Code'] != 'ConditionalCheckFailedException' or attempts == 1:
+            raise
+        return change_access(chat_id, change, attempts - 1)
+    return result
+
+
 def has_month(access):
     return int(access.get('subscribed_until', 0)) > time.time()
 
@@ -656,20 +677,26 @@ def can_get_photo(chat_id):
     return has_month(access) or free_photos_used(access) < FREE_PHOTOS_PER_DAY or int(access.get('credits', 0)) > 0
 
 
-def use_photo_credit(chat_id):
-    # once a photo arrived: today's free photos go first, then pack photos; the allowlist and a running month count nothing
-    if str(chat_id) in ALLOWED_CHAT_IDS:
-        return
-    access = paid_access(chat_id) or {'chat_id': f'{chat_id}_access'}
+def take_photo(access):
+    # today's free photos go first, then pack photos; a running month counts nothing.
+    # Returns how many free photos today had before this one, or None when it wasn't a free one
     if has_month(access):
-        return
+        return None
     used = free_photos_used(access)
     if used < FREE_PHOTOS_PER_DAY:
-        table.put_item(Item={**access, 'free_day': utc_today(), 'free_used': used + 1})
-        if used == 0:
-            tell_owner_about_free_play(chat_id)
-    elif int(access.get('credits', 0)) > 0:
-        table.put_item(Item={**access, 'credits': int(access['credits']) - 1})
+        access.update(free_day=utc_today(), free_used=used + 1)
+        return used
+    if int(access.get('credits', 0)) > 0:
+        access['credits'] = int(access['credits']) - 1
+    return None
+
+
+def use_photo_credit(chat_id):
+    # once a photo arrived; the allowlist counts nothing
+    if str(chat_id) in ALLOWED_CHAT_IDS:
+        return
+    if change_access(chat_id, take_photo) == 0:
+        tell_owner_about_free_play(chat_id)
 
 
 def invoice_link(payload):
@@ -758,23 +785,29 @@ def refund_payment(text):
         call_telegram('refundStarPayment', {'user_id': chat_id, 'telegram_payment_charge_id': charge_id})
     except urllib.error.HTTPError as error:
         return f"Telegram didn't refund {charge_id}: {telegram_error(error)}"
-    payment['refunded'] = True
-    stars, payload = int(payment['stars']), payment['payload']
-    if payload == 'month':
+    stars = int(payment['stars'])
+    if payment['payload'] == 'month':
         # the refund may already have stopped it, so a failure here is fine
         try_call_telegram('editUserStarSubscription', {'user_id': chat_id, 'telegram_payment_charge_id': charge_id, 'is_canceled': True})
+    result = change_access(chat_id, partial(take_back, charge_id=charge_id))
+    try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': f'Your payment of {stars} Stars was refunded.'})
+    return f'✅ Refunded {stars} Stars to {chat_id}. {result}'
+
+
+def take_back(access, charge_id):
+    # marks the payment refunded and takes back what it gave; returns what happened, for the owner
+    payment = next(p for p in access['payments'] if p['charge_id'] == charge_id)
+    payment['refunded'] = True
+    payload = payment['payload']
+    if payload == 'month':
         access['subscribed_until'] = int(time.time())
-        result = "The month ended and won't renew."
-    elif payload.startswith('photos:'):
+        return "The month ended and won't renew."
+    if payload.startswith('photos:'):
         photos = int(payload.removeprefix('photos:'))
         taken = min(photos, int(access.get('credits', 0)))
         access['credits'] = int(access.get('credits', 0)) - taken
-        result = f'Took back {taken} of {photos} photos.'
-    else:
-        result = 'There was nothing to take back.'
-    table.put_item(Item=access)
-    try_call_telegram('sendMessage', {'chat_id': chat_id, 'text': f'Your payment of {stars} Stars was refunded.'})
-    return f'✅ Refunded {stars} Stars to {chat_id}. {result}'
+        return f'Took back {taken} of {photos} photos.'
+    return 'There was nothing to take back.'
 
 
 def tell_owner_about_free_play(chat_id):
@@ -785,28 +818,39 @@ def tell_owner_about_free_play(chat_id):
     try_call_telegram('sendMessage', {'chat_id': OWNER_CHAT_ID, 'text': f"🆓 Free play: {display_name(player)} ({chat_id}) got today's first free photo."})
 
 
-def record_payment(chat_id, payment, payer):
-    access = paid_access(chat_id) or {'chat_id': f'{chat_id}_access'}
-    payload = payment.get('invoice_payload')
-    # the charge id is what a refund needs
-    receipt = {'charge_id': payment['telegram_payment_charge_id'], 'payload': payload, 'stars': payment['total_amount'], 'paid_at': int(time.time())}
+def add_payment(access, receipt, until):
+    # False when this charge is already in, so no payment counts twice
+    if any(p['charge_id'] == receipt['charge_id'] for p in access.get('payments', [])):
+        return False
     access['payments'] = access.get('payments', []) + [receipt]
+    if receipt['payload'] == 'month':
+        access['subscribed_until'] = until
+    elif receipt['payload'] in PRODUCTS:
+        access['credits'] = int(access.get('credits', 0)) + int(receipt['payload'].removeprefix('photos:'))
+    return True
+
+
+def record_payment(chat_id, payment, payer):
+    payload, now = payment.get('invoice_payload'), int(time.time())
+    # the charge id is what a refund needs
+    receipt = {'charge_id': payment['telegram_payment_charge_id'], 'payload': payload, 'stars': payment['total_amount'], 'paid_at': now}
+    until = payment.get('subscription_expiration_date', now + SUBSCRIPTION_SECONDS)
+    if not change_access(chat_id, partial(add_payment, receipt=receipt, until=until)):
+        # Telegram resends an update whose handling failed, and that can be after the payment was saved
+        logger.warning('Payment %s is already recorded', receipt['charge_id'])
+        return
     renewal, start_game = False, True
     if payload == 'month':
-        access['subscribed_until'] = payment.get('subscription_expiration_date', int(time.time()) + SUBSCRIPTION_SECONDS)
         renewal = bool(payment.get('is_recurring') and not payment.get('is_first_recurring'))
-        until = day_text(access['subscribed_until'])
-        text = f'⭐ Your month renewed: unlimited photos until {until}.' if renewal else f'⭐ Thanks! Unlimited photos until {until}.'
+        text = f'⭐ Your month renewed: unlimited photos until {day_text(until)}.' if renewal else f'⭐ Thanks! Unlimited photos until {day_text(until)}.'
         what = '1 month'
     elif payload in PRODUCTS:
         photos = int(payload.removeprefix('photos:'))
-        access['credits'] = int(access.get('credits', 0)) + photos
         text, what = f'⭐ Thanks! {photos} photos added.', f'{photos} photos'
     else:  # only if the products changed between checkout and payment
         logger.error('Payment for unknown product %s', payload)
         start_game, what = False, payload
         text = 'Thanks! Something went wrong with this payment, please use /paysupport.'
-    table.put_item(Item=access)
     send_telegram_message(chat_id, text)
     tell_owner(payer, chat_id, payment, what, renewal)
     if start_game and not renewal and not open_photo(chat_id):
