@@ -1,6 +1,6 @@
-import contextlib
 import copy
 import hashlib
+import http
 import io
 import itertools
 import json
@@ -9,7 +9,6 @@ import sys
 import types
 import unittest
 import time
-import urllib.error
 from datetime import datetime, timezone
 from decimal import Decimal
 from unittest import mock
@@ -143,23 +142,42 @@ class BotTestCase(unittest.TestCase):
         TABLE.__init__()
         bot.INVOICE_LINKS.clear()
         bot.PHOTOS.clear()  # each test starts as a fresh Lambda copy
+        bot.TELEGRAM.clear()  # and has no connection to Telegram yet
         self.calls, self.fail_methods, self.fail_code, self.bad_photos = [], set(), 400, set()
+        self.fail_body, self.broken_methods, self.connections = None, set(), []
         self.chats = {789: {'id': 789, 'type': 'private', 'first_name': 'Ana', 'username': 'stranger'}}
+        test = self
 
-        def fake_urlopen(request):
-            method = request.full_url.rsplit('/', 1)[1]
-            payload = json.loads(request.data)
-            self.calls.append((method, payload))
-            rejected_photo = method == 'sendPhoto' and payload['photo'].removeprefix('https://example.invalid/') in self.bad_photos
-            if method in self.fail_methods or rejected_photo:
-                raise urllib.error.HTTPError(request.full_url, self.fail_code, 'Error', {}, None)
-            result = f"https://t.me/$invoice-{payload['payload']}" if method == 'createInvoiceLink' else {'message_id': 55}
-            if method == 'getChat':
-                result = self.chats[payload['chat_id']]
-            reply = {'ok': True, 'result': result}
-            return contextlib.nullcontext(io.BytesIO(json.dumps(reply).encode()))
+        class FakeConnection:
+            def __init__(self, host):
+                self.host, self.requests, self.closed, self.reply = host, [], False, None
+                test.connections.append(self)
 
-        patcher = mock.patch('urllib.request.urlopen', fake_urlopen)
+            def request(self, verb, path, body, headers):
+                method = path.rsplit('/', 1)[1]
+                payload = json.loads(body)
+                self.requests.append((verb, path, headers))
+                test.calls.append((method, payload))
+                if method in test.broken_methods:
+                    raise ConnectionResetError(104, 'Connection reset by peer')
+                rejected_photo = method == 'sendPhoto' and payload['photo'].removeprefix('https://example.invalid/') in test.bad_photos
+                if method in test.fail_methods or rejected_photo:
+                    refusal = {'ok': False, 'error_code': test.fail_code, 'description': 'Error'}
+                    self.reply = test.fail_code, test.fail_body or json.dumps(refusal).encode()
+                    return
+                result = f"https://t.me/$invoice-{payload['payload']}" if method == 'createInvoiceLink' else {'message_id': 55}
+                if method == 'getChat':
+                    result = test.chats[payload['chat_id']]
+                self.reply = 200, json.dumps({'ok': True, 'result': result}).encode()
+
+            def getresponse(self):
+                status, body = self.reply
+                return types.SimpleNamespace(status=status, reason=http.HTTPStatus(status).phrase, read=lambda: body)
+
+            def close(self):
+                self.closed = True
+
+        patcher = mock.patch('http.client.HTTPSConnection', FakeConnection)
         patcher.start()
         self.addCleanup(patcher.stop)
         clock = mock.patch('time.monotonic', side_effect=itertools.count(100.0, 19.8))  # every scan takes 19.8 s
@@ -893,6 +911,12 @@ class PaymentTest(BotTestCase):
                 self.assertEqual(json.dumps(self.access(), sort_keys=True), before)
                 self.assertNotIn(789, [payload['chat_id'] for method, payload in self.calls if method == 'sendMessage'])
 
+    def test_a_refusal_without_telegram_details_shows_the_http_reason(self):
+        self.give(credits=7, payments=[dict(self.PACK)])
+        self.fail_methods, self.fail_code, self.fail_body = {'refundStarPayment'}, 502, b'<html>Bad Gateway</html>'
+        self.refund('789 c-pack')
+        self.assertEqual(self.owner_replies(), ["Telegram didn't refund c-pack: Bad Gateway"])
+
     def test_only_the_owner_can_refund(self):
         self.give(credits=7, payments=[dict(self.PACK)])
         self.refund('789 c-pack', chat=123)
@@ -908,7 +932,7 @@ class PaymentTest(BotTestCase):
         # the first photo after the payment fails, so Telegram resends the payment
         self.used_up()
         self.fail_methods, self.fail_code = {'sendPhoto'}, 500
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(bot.TelegramError):
             self.pay('photos:10', 20)
         self.fail_methods = set()
         self.calls.clear()
@@ -953,6 +977,59 @@ class PaymentTest(BotTestCase):
         with self.assertRaises(ConditionalCheckFailed):  # the update fails, so Telegram resends it later
             self.pay('photos:10', 20)
         self.assertEqual((self.access()['credits'], self.texts_sent()), (1, []))
+
+
+class TelegramConnectionTest(BotTestCase):
+    def setUp(self):
+        super().setUp()
+        clock = mock.patch('time.time', return_value=1000.0)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_calls_go_to_the_bot_api(self):
+        self.send_text('/skip')
+        connection, = self.connections
+        self.assertEqual(connection.host, 'api.telegram.org')
+        self.assertEqual(connection.requests, [('POST', f'/bot{bot.TELEGRAM_BOT_TOKEN}/sendPhoto', {'Content-Type': 'application/json'})])
+
+    def test_calls_within_a_minute_share_one_connection(self):
+        self.send_text('/filter 2018')  # progress message, its edit, then the photo
+        self.clock.return_value = 1060.0
+        self.send_text('/skip')
+        connection, = self.connections
+        self.assertEqual(len(connection.requests), len(self.calls))
+        self.assertEqual([method for method, _ in self.calls].count('sendPhoto'), 2)
+        self.assertFalse(connection.closed)
+
+    def test_a_connection_idle_over_a_minute_is_replaced(self):
+        # it may have gone stale while this Lambda copy was frozen
+        self.send_text('/skip')
+        self.clock.return_value = 1060.1
+        self.send_text('/skip')
+        old, new = self.connections
+        self.assertTrue(old.closed)
+        self.assertEqual(len(old.requests), 1)  # only the first photo
+        self.assertFalse(new.closed)
+
+    def test_a_broken_connection_is_replaced_and_the_call_not_resent(self):
+        self.broken_methods = {'sendPhoto'}
+        with self.assertRaises(ConnectionResetError):
+            self.send_text('/skip')
+        self.assertEqual([method for method, _ in self.calls], ['sendPhoto'])  # Telegram may have sent the photo already
+        self.broken_methods = set()
+        self.send_text('/skip')
+        old, new = self.connections
+        self.assertTrue(old.closed)
+        self.assertEqual(len(new.requests), 1)
+
+
+class PhotoLogTest(BotTestCase):
+    def test_photo_links_stay_out_of_the_logs(self):
+        # a presigned link opens the photo for an hour, for anyone who reads the logs
+        with self.assertLogs(level='INFO') as logs:
+            self.send_text('/skip')
+        self.assertIn('Photos/2018/Italy/Rome/1.jpg', '\n'.join(logs.output))
+        self.assertNotIn('https://', '\n'.join(logs.output))
 
 
 class WebhookSecretTest(BotTestCase):
@@ -1039,7 +1116,7 @@ class RandomPhotoTest(BotTestCase):
     def test_other_telegram_errors_still_raise(self):
         self.cache([self.ROME])
         self.fail_methods, self.fail_code = {'sendPhoto'}, 500
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(bot.TelegramError):
             self.send_text('/skip')
         self.assertEqual(json.loads(S3.objects['cache/all.json']), [self.ROME])
 

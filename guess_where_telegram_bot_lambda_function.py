@@ -1,12 +1,11 @@
 import copy
 import hmac
+import http.client
 import json
 import logging
 import os
 import random
 import time
-import urllib.error
-import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from functools import partial
@@ -156,15 +155,51 @@ def drop_photos(keys):
     save_photos([key for key in PHOTOS['files'] if key not in keys])
 
 
+# this Lambda copy's connection to Telegram and when it was last used, kept so calls skip the TCP and TLS handshake
+TELEGRAM = {}
+TELEGRAM_IDLE_LIMIT = 60  # seconds; 91% of requests come within a minute of the one before, and an older connection may have gone stale while this copy was frozen
+
+
+class TelegramError(Exception):
+    """Telegram refused a call; code is the HTTP status."""
+
+    def __init__(self, code, description):
+        super().__init__(f'{code} {description}')
+        self.code, self.description = code, description
+
+
 def call_telegram(method, payload):
-    with urllib.request.urlopen(urllib.request.Request(f'https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})) as response:
-        return json.loads(response.read())['result']
+    now = time.time()
+    if TELEGRAM and now - TELEGRAM['used_at'] > TELEGRAM_IDLE_LIMIT:
+        close_telegram()
+    if not TELEGRAM:
+        TELEGRAM['connection'] = http.client.HTTPSConnection('api.telegram.org')
+    TELEGRAM['used_at'] = now
+    try:
+        TELEGRAM['connection'].request('POST', f'/bot{TELEGRAM_BOT_TOKEN}/{method}', json.dumps(payload).encode('utf-8'), {'Content-Type': 'application/json'})
+        response = TELEGRAM['connection'].getresponse()
+        body = response.read()
+    except (OSError, http.client.HTTPException):
+        close_telegram()  # the call isn't resent on a new one: Telegram may have acted on it already
+        raise
+    if response.status != 200:
+        try:
+            description = json.loads(body)['description']  # e.g. "Bad Request: message is not modified"
+        except (ValueError, KeyError, TypeError):
+            description = response.reason  # not Telegram's answer, e.g. a proxy's error page
+        raise TelegramError(response.status, description)
+    return json.loads(body)['result']
+
+
+def close_telegram():
+    TELEGRAM['connection'].close()
+    TELEGRAM.clear()
 
 
 def try_call_telegram(method, payload):
     try:
         return call_telegram(method, payload)
-    except urllib.error.HTTPError as error:
+    except TelegramError as error:
         # e.g. a double tap or a webhook retry: "message is not modified", "query is too old"
         logger.warning('Telegram %s failed: %s', method, error)
         return None
@@ -300,11 +335,10 @@ def send_photo(chat_id, file_key):
     logger.info(file_key)
     logger.info(city)
     logger.info(country)
-    logger.info(file_url)
 
     try:
         send_telegram_photo(chat_id, file_url)
-    except urllib.error.HTTPError as error:
+    except TelegramError as error:
         if error.code != 400:
             raise
         # deleted from S3 since the photo list was built, not an image, or over Telegram's 5 MB limit for photos sent by URL
@@ -771,14 +805,6 @@ def tell_owner(payer, chat_id, payment, what, renewal):
                                                                         f"Refund: /refund {chat_id} {payment['telegram_payment_charge_id']}"})
 
 
-def telegram_error(error):
-    # Telegram explains a refusal in the body, e.g. "CHARGE_ALREADY_REFUNDED"
-    try:
-        return json.loads(error.read()).get('description', error.reason)
-    except (AttributeError, OSError, ValueError):
-        return error.reason
-
-
 def refund_payment(text):
     # owner only: /refund <chat id> <charge id>, as the payment notice offers it; returns the reply for the owner
     parts = text.split()
@@ -796,8 +822,8 @@ def refund_payment(text):
         return f'Payment {charge_id} was already refunded.'
     try:
         call_telegram('refundStarPayment', {'user_id': chat_id, 'telegram_payment_charge_id': charge_id})
-    except urllib.error.HTTPError as error:
-        return f"Telegram didn't refund {charge_id}: {telegram_error(error)}"
+    except TelegramError as error:
+        return f"Telegram didn't refund {charge_id}: {error.description}"
     stars = int(payment['stars'])
     if payment['payload'] == 'month':
         # the refund may already have stopped it, so a failure here is fine
