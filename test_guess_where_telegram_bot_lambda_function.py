@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import io
 import itertools
 import json
@@ -53,15 +54,26 @@ class FakeS3:
         return f"https://example.invalid/{Params['Key']}"
 
 
+class ConditionalCheckFailed(ClientError):
+    response = {'Error': {'Code': 'ConditionalCheckFailedException'}}
+
+
 class FakeTable:
     def __init__(self):
-        self.items, self.puts = {}, []
+        # before_put: item key -> what another Lambda copy does between this copy's read and its save of that item
+        self.items, self.puts, self.before_put = {}, [], {}
 
     def get_item(self, Key):
         item = self.items.get(Key['chat_id'])
-        return {'Item': item} if item else {}
+        return {'Item': copy.deepcopy(item)} if item else {}  # a fresh copy per read, like DynamoDB
 
-    def put_item(self, Item):
+    def put_item(self, Item, **condition):
+        hook = self.before_put.pop(Item['chat_id'], None)
+        if hook:
+            hook()
+        # stands in for the bot's one condition: saved only if the version is still the one it read (none counts as 0)
+        if condition and self.items.get(Item['chat_id'], {}).get('version', 0) != condition['ExpressionAttributeValues'][':version']:
+            raise ConditionalCheckFailed()
         self.puts.append(Item)
         self.items[Item['chat_id']] = Item
 
@@ -854,6 +866,56 @@ class PaymentTest(BotTestCase):
         self.send('/skip', chat=123)
         self.assertEqual(self.methods(), ['sendPhoto'])
         self.assertNotIn('123_access', TABLE.items)
+
+    def test_a_resent_payment_counts_once(self):
+        # the first photo after the payment fails, so Telegram resends the payment
+        self.used_up()
+        self.fail_methods, self.fail_code = {'sendPhoto'}, 500
+        with self.assertRaises(urllib.error.HTTPError):
+            self.pay('photos:10', 20)
+        self.fail_methods = set()
+        self.calls.clear()
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(self.pay('photos:10', 20)['statusCode'], 200)
+        self.assertEqual((self.access()['credits'], len(self.access()['payments'])), (10, 1))
+        self.assertEqual(self.calls, [])  # no second thanks, owner notice or photo
+
+    def test_two_copies_of_a_payment_at_once_count_once(self):
+        self.used_up()
+        TABLE.before_put['789_access'] = lambda: self.pay('photos:10', 20)
+        with self.assertLogs(level='WARNING'):
+            self.pay('photos:10', 20)
+        self.assertEqual((self.access()['credits'], len(self.access()['payments'])), (9, 1))  # one photo came with the payment
+        self.assertEqual((self.texts_sent().count('⭐ Thanks! 10 photos added.'), self.methods().count('sendPhoto')), (1, 1))
+
+    def test_a_payment_saved_while_a_photo_is_counted_is_kept(self):
+        self.used_up(credits=1)
+        TABLE.before_put['789_access'] = lambda: self.pay('photos:10', 20)
+        self.send('/skip')
+        self.assertEqual((self.access()['credits'], len(self.access().get('payments', []))), (10, 1))
+
+    def test_a_photo_counted_while_a_payment_is_saved_is_kept(self):
+        self.used_up(credits=1)
+        TABLE.before_put['789_access'] = lambda: self.send('/skip')
+        self.pay('photos:10', 20)
+        self.assertEqual((self.access()['credits'], len(self.access()['payments'])), (10, 1))
+
+    def test_a_refund_saved_while_a_photo_is_counted_is_kept(self):
+        self.used_up(credits=7, payments=[dict(self.PACK)])
+        TABLE.before_put['789_access'] = lambda: self.refund('789 c-pack')
+        self.send('/skip')
+        self.assertEqual((self.access()['credits'], self.access()['payments'][0].get('refunded')), (0, True))
+
+    def test_saving_gives_up_when_the_record_keeps_changing(self):
+        self.used_up(credits=1)
+
+        def keep_changing():
+            TABLE.items['789_access'] = {**self.access(), 'version': self.access().get('version', 0) + 1}
+            TABLE.before_put['789_access'] = keep_changing
+        TABLE.before_put['789_access'] = keep_changing
+        with self.assertRaises(ConditionalCheckFailed):  # the update fails, so Telegram resends it later
+            self.pay('photos:10', 20)
+        self.assertEqual((self.access()['credits'], self.texts_sent()), (1, []))
 
 
 class WebhookSecretTest(BotTestCase):
