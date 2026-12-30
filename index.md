@@ -75,7 +75,7 @@ It is using the following AWS services.
 
 * **Lambda** to run the Python script
 * **DynamoDB** to store each chat's current photo, filter, score and payments
-* **S3** to store the photos, and a cached list of photos per filter in `cache/{filter}.json` (the `all` list also carries the photo totals for the filter menus)
+* **S3** to store the photos, and one list of every photo in `cache/all.json`. Each Lambda copy keeps it in memory, works every filter and the filter menus' totals out of it, and downloads it again only when it changed. After adding or deleting photos, delete `cache/all.json`; the next request rebuilds it
 * **Systems Manager Parameter Store** to store the `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET_TOKEN`, `ALLOWED_CHAT_IDS` and `OWNER_CHAT_ID`
 * **CloudWatch** to store the logs, with an alarm that emails when the function keeps failing
 * **AWS Budgets** to email when the month's cost passes $2 (a normal month is about $1)
