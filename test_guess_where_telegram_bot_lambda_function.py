@@ -1023,6 +1023,15 @@ class TelegramConnectionTest(BotTestCase):
         self.assertEqual(len(new.requests), 1)
 
 
+class PhotoLogTest(BotTestCase):
+    def test_photo_links_stay_out_of_the_logs(self):
+        # a presigned link opens the photo for an hour, for anyone who reads the logs
+        with self.assertLogs(level='INFO') as logs:
+            self.send_text('/skip')
+        self.assertIn('Photos/2018/Italy/Rome/1.jpg', '\n'.join(logs.output))
+        self.assertNotIn('https://', '\n'.join(logs.output))
+
+
 class WebhookSecretTest(BotTestCase):
     def assert_rejected(self, response):
         self.assertEqual(response['statusCode'], 403)

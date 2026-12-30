@@ -335,7 +335,6 @@ def send_photo(chat_id, file_key):
     logger.info(file_key)
     logger.info(city)
     logger.info(country)
-    logger.info(file_url)
 
     try:
         send_telegram_photo(chat_id, file_url)
